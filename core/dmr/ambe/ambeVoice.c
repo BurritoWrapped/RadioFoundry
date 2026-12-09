@@ -779,6 +779,11 @@ void ambeVoiceTxToneCancel(void)
 {
 	ambeVoiceTxTone(NULL, 0, false);
 }
+
+bool ambeVoiceTxToneBusy(void)
+{
+	return source_busy(NULL);
+}
 #endif
 
 void ambeVoiceSetTestSignal(bool on)

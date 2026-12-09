@@ -205,7 +205,8 @@ When the keys lock by themselves and what still works while they are locked ([Ke
 ## Signaling tones
 
 **Settings > Signaling tones** has three events, each with its own tone: the **start** of your transmission, its **end**,
-and the **idle** moment when a reception ends and the channel is free again. DMR and FM are set separately. For each you
+and the **idle** moment when a reception ends and the channel is free again. FM and the digital modes are set separately: the
+rows named DMR also apply to P25 and NXDN channels. For each you
 pick where the tone sounds, and you build the tone yourself, step by step.
 
 **Where it sounds** (DMR start tone, DMR end tone, DMR idle tone, FM start tone, FM end tone, FM idle tone):
@@ -242,8 +243,12 @@ sound** (the permit beep at the start, the call end beep at the end and when idl
 - The start tone on air goes in front of your voice, which starts a little later. The end tone on air goes after you
   let go of **PTT**, and the radio stays on the air for it (up to about one second) before it ends the transmission.
 - A channel with **Talk permit beeps** off has none of these tones.
-- The tone is sent as a tone frame of the voice codec. A steady tone passes well; fast sequences may sound rough, and
-  other makes of radio may play them differently. Try it with a second radio before you rely on it.
+- The tone is sent as a tone frame of the voice codec (on P25 as the audio it is: that codec has no tone frame). A steady
+  tone passes well; fast sequences may sound rough, and other makes of radio may play them differently. Try it with a
+  second radio before you rely on it.
+- On P25 and NXDN the start tone is the talk permit until you set it, as on DMR, and the end and idle tones are silent
+  until you set them. On a radio whose beeps can't sound while it transmits, the start tone on the speaker plays just
+  before the radio keys, as on DMR.
 - An end tone on air counts in the transmit time-out.
 - On a radio that cannot beep while it transmits, the DMR start tone on the speaker plays just before the radio keys.
   The FM start tone on the speaker comes from the radio's own tone sidetone where it has one: you hear the tone that

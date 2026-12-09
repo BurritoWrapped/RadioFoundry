@@ -426,9 +426,26 @@ static void nxdn_tx_clear(void)
 	}
 }
 
+#if CONFIG_SIG_TONES
+static void nxdn_tx_tone(const beep_seg_t *steps, uint8_t n, bool final)
+{
+	ambeVoiceTxTone(steps, n, final);
+}
+
+static bool nxdn_tx_tone_busy(void)
+{
+	return ambeVoiceTxToneBusy();
+}
+#endif
+
 const radio_air_ops_t radio_nxdn_air = {
 	radio_nxdn_running, nxdn_no_tx, nxdn_tx_prepare, nxdn_tx_go, nxdn_tx_stop, nxdn_tx_abort, nxdn_tx_state,
 	nxdn_tx_clear,
+#if CONFIG_SIG_TONES
+	nxdn_tx_tone, nxdn_tx_tone_busy,
+#else
+	NULL, NULL,
+#endif
 };
 
 void radio_nxdn_stats(radio_nxdn_stats_t *out)

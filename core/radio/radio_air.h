@@ -8,6 +8,7 @@
 
 #include <stdbool.h>
 #include <stdint.h>
+#include "radio/beep.h"	// beep_seg_t
 
 typedef struct {
 	bool (*running)(void);		// the engine runs on this channel
@@ -20,6 +21,11 @@ typedef struct {
 	void (*tx_abort)(void);
 	uint8_t (*tx_state)(void);	// air_tx_state_t
 	void (*tx_clear)(void);		// after AIR_TX_DONE and hal_radio_t.tx_off()
+	// A signaling tone on air (radio/sigtone.h), sent as voice in place of the mic from the next block of the
+	// transmission; final: the mic stays muted after it (the end tone). NULL: this mode has no voice path for it, or
+	// the build has no signaling tones. tx_tone_busy: the tone is still to go out, so tx_stop must wait
+	void (*tx_tone)(const beep_seg_t *steps, uint8_t n, bool final);
+	bool (*tx_tone_busy)(void);
 } radio_air_ops_t;
 
 #endif
