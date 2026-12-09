@@ -290,11 +290,12 @@ static void beep(radio_sm_t *sm, uint8_t b)
 _Static_assert(SIG_EV_COUNT == 3, "radio_settings_t.sig_* hold three events");
 _Static_assert(SIG_STEPS == 10, "radio_settings_t.sig_hz / sig_ms hold ten steps");
 
-// Where the event's tone goes on this channel's mode (sig_out_t)
+// Where the event's tone goes on this channel's mode (sig_out_t). The digital voice modes (DMR, P25, NXDN) share one set:
+// they send a tone the same way, as voice from the vocoder; FM has its own
 static uint8_t sig_out(const radio_sm_t *sm, sig_event_t ev)
 {
 #if CONFIG_SIG_TONES
-	return sm->view.ch.mode == RADIO_MODE_DMR ? sm->set.sig_dmr[ev] : sm->set.sig_fm[ev];
+	return sm->view.ch.mode == RADIO_MODE_FM ? sm->set.sig_fm[ev] : sm->set.sig_dmr[ev];
 #else
 	(void)sm;
 	(void)ev;
@@ -321,6 +322,28 @@ static void sig_local(radio_sm_t *sm, sig_event_t ev)
 	(void)ev;
 #endif
 }
+
+#if CONFIG_SIG_TONES
+// The event's chain as it goes on air, in voice (DMR, P25, NXDN): 0 steps when it does not (set to another output, a
+// no-beep channel, the host sending its own audio). A guard of silence on the outer side: before a start tone (the
+// transmission's first frames), after an end tone (its last), where a lossy link such as a hotspot has been seen to clip
+static uint8_t sig_air_seg(const radio_sm_t *sm, sig_event_t ev, beep_seg_t seg[SIG_AIR_STEPS])
+{
+	if (sm->host_audio || sm->view.ch.no_beep || !sig_out_air(sig_out(sm, ev), ev)) {
+		return 0;
+	}
+	uint8_t n = sig_chain(sm->set.sig_hz[ev], sm->set.sig_ms[ev], ev, seg);
+	const beep_seg_t guard = { 0, ev == SIG_EV_END ? SIG_AIR_END_GUARD_MS : SIG_AIR_GUARD_MS };
+	if (ev == SIG_EV_END) {
+		seg[n++] = guard;
+	} else {
+		memmove(&seg[1], &seg[0], n * sizeof seg[0]);
+		seg[0] = guard;
+		n++;
+	}
+	return n;
+}
+#endif
 
 #if CONFIG_DMR_DATA_CORE
 static void data_kv_load(void);
@@ -2687,28 +2710,18 @@ static void one_shot_follow(radio_sm_t *sm, uint32_t now_ms)
 
 // PTT on a DMR channel (band, RX-only and frequency checks passed): arm the board's per-burst keying, then the stack
 // decides when the bursts go out
+
 // The event's tone on air in DMR (sigtone.h): sent as voice in place of the mic, from the first voice of the
 // transmission (start) or after the last of it (end, which holds the over open for it). Not on a no-beep channel, and
 // not while the host sends its own audio
 static void sig_air_dmr(radio_sm_t *sm, sig_event_t ev)
 {
 #if CONFIG_SIG_TONES
-	if (sm->host_audio || sm->view.ch.no_beep || !sig_out_air(sig_out(sm, ev), ev)) {
-		return;
-	}
 	beep_seg_t seg[SIG_AIR_STEPS];
-	uint8_t n = sig_chain(sm->set.sig_hz[ev], sm->set.sig_ms[ev], ev, seg);
-	// A guard of silence on the outer side: before a start tone (the transmission's first frames), after an end tone
-	// (its last), where a lossy link such as a hotspot has been seen to clip
-	const beep_seg_t guard = { 0, ev == SIG_EV_END ? SIG_AIR_END_GUARD_MS : SIG_AIR_GUARD_MS };
-	if (ev == SIG_EV_END) {
-		seg[n++] = guard;
-	} else {
-		memmove(&seg[1], &seg[0], n * sizeof seg[0]);
-		seg[0] = guard;
-		n++;
+	uint8_t n = sig_air_seg(sm, ev, seg);
+	if (n != 0) {
+		ambeVoiceTxTone(seg, n, ev == SIG_EV_END);
 	}
-	ambeVoiceTxTone(seg, n, ev == SIG_EV_END);
 #else
 	(void)sm;
 	(void)ev;
@@ -6367,8 +6380,9 @@ static void fm_tx_end(radio_sm_t *sm, bool keyed, uint32_t now_ms)
 		outputs(sm);
 		changed(sm);
 		// The end of transmission tone on the speaker, once the transmitter is off (so a board that can't beep on
-		// air plays it too). Not after a time-out or a denial: they have their own beeps
-		if (sent && sm->view.ch.mode == RADIO_MODE_FM && sig_local_on(sm, SIG_EV_END)) {
+		// air plays it too). Not after a time-out or a denial: they have their own beeps. FM and the air modes
+		// (P25, NXDN) end here; DMR's end tone waits for its call stack (dmr_end_wait)
+		if (sent && sm->view.ch.mode != RADIO_MODE_DMR && sig_local_on(sm, SIG_EV_END)) {
 			sig_local(sm, SIG_EV_END);
 		}
 	}
@@ -6749,6 +6763,12 @@ static void air_stop(radio_sm_t *sm)
 		board.radio->tx_off();
 	}
 	sm->air_tx = false;
+#if CONFIG_BEEP
+	sm->air_permit_hold = false;
+#endif
+#if CONFIG_SIG_TONES
+	sm->air_end_wait = false;
+#endif
 #if CONFIG_P25_TRUNK
 	sm->p25_req = sm->p25_talk = false;
 #endif
@@ -6762,6 +6782,71 @@ static void air_stop(radio_sm_t *sm)
 	sm->view.nxdn.tx = AIR_TX_IDLE;
 #endif
 }
+
+// The start tone of an air mode's transmission, once it is keyed (the same events and settings as DMR's, sigtone.h): on
+// the speaker where the board's beeps can sound on air (the others played it before the key-up, air_hold_start), and on
+// air as voice in place of the mic, from the first block
+static void air_start_tone(radio_sm_t *sm, const radio_air_ops_t *o)
+{
+#if CONFIG_BEEP
+	if ((board.caps & CAP_BEEP_NOT_ON_AIR) == 0) {
+		permit_play(sm, BEEP_TX_PERMIT);
+	}
+#endif
+#if CONFIG_SIG_TONES
+	beep_seg_t seg[SIG_AIR_STEPS];
+	uint8_t n = o->tx_tone != NULL ? sig_air_seg(sm, SIG_EV_BEGIN, seg) : 0;
+	if (n != 0) {
+		o->tx_tone(seg, n, false);
+	}
+#else
+	(void)sm;
+	(void)o;
+#endif
+}
+
+#if CONFIG_BEEP
+#define AIR_PERMIT_MIN_MS	40u	// the hold lasts at least this long (the beep has not started at once), as the DMR stack's
+#define AIR_PERMIT_MAX_MS	400u	// and at most this, as DMR_CALL_PERMIT_MAX_MS
+
+// A board whose beeps can't sound while it transmits (CAP_BEEP_NOT_ON_AIR) plays the talk permit before it keys, as it
+// does in DMR: PTT is held, the tone plays, air_tick keys once it and the driver's buffers have played out. False: no
+// such tone here, key at once
+static bool air_hold_start(radio_sm_t *sm, uint32_t now_ms)
+{
+	if (!permit_before_key(sm)) {
+		return false;
+	}
+	permit_play(sm, BEEP_TX_PERMIT_SHORT);
+	sm->air_permit_hold = true;
+	sm->air_permit_ms = now_ms;
+	return true;
+}
+#endif
+
+#if CONFIG_SIG_TONES
+// The end tone's longest wait: its chain and guard at most (SIG_MAX_MS, SIG_AIR_END_GUARD_MS), the encoder's queue and the
+// engine's frame in progress, with room to spare. A transmission is never held longer, whatever the voice path says
+#define AIR_END_WAIT_MS		(SIG_MAX_MS + SIG_AIR_END_GUARD_MS + 1500u)
+
+// PTT is let go on an air mode's transmission: the end tone goes out first, as voice in place of the mic, and the
+// engine is told to end once it has (air_tick). True when it runs
+static bool air_end_tone(radio_sm_t *sm, const radio_air_ops_t *o, uint32_t now_ms)
+{
+	beep_seg_t seg[SIG_AIR_STEPS];
+	if (o->tx_tone == NULL || o->tx_tone_busy == NULL || o->tx_state() != AIR_TX_ON) {
+		return false;	// nothing to send it with, or the transmission has not started: no end to speak of
+	}
+	uint8_t n = sig_air_seg(sm, SIG_EV_END, seg);
+	if (n == 0) {
+		return false;
+	}
+	o->tx_tone(seg, n, true);
+	sm->air_end_wait = true;
+	sm->air_end_ms = now_ms != 0 ? now_ms : 1;
+	return true;
+}
+#endif
 
 // PTT on an air mode's channel, tx_check passed: the header queued, the transmitter keyed at the channel's power, the
 // provider started (hal_air.h: it keys only inside that). A refusal after the engine began ends at its AIR_TX_DONE
@@ -6803,6 +6888,7 @@ static void air_key(radio_sm_t *sm, uint32_t now_ms, uint32_t hz)
 		deny(sm, TXDENY_REFUSED);	// AIR_TX_DONE already: the tick switches off
 		return;
 	}
+	air_start_tone(sm, o);
 	air_poll(sm);			// the engine's transmit state in the view now, not at the next tick
 	changed(sm);
 }
@@ -6923,6 +7009,29 @@ static void air_tick(radio_sm_t *sm, uint32_t now_ms)
 	if (air_poll(sm)) {
 		changed(sm);
 	}
+#if CONFIG_BEEP
+	if (sm->air_permit_hold) {
+		// The talk permit before the key-up (air_hold_start): key once it and the driver's buffers have played out
+		uint32_t held = now_ms - sm->air_permit_ms;
+		if (!sm->ptt || sm->air_tx || sm->view.state == RS_TX) {
+			sm->air_permit_hold = false;	// let go (ptt_release clears it too), or something else keyed
+		} else if ((held >= AIR_PERMIT_MIN_MS && !permit_busy()) || held >= AIR_PERMIT_MAX_MS) {
+			sm->air_permit_hold = false;
+			air_key(sm, now_ms, sm->view.ch.tx_hz);
+		}
+	}
+#endif
+#if CONFIG_SIG_TONES
+	if (sm->air_end_wait) {
+		// PTT is up and the end tone is going out: the engine ends once it has taken the tone's last frame
+		if (!sm->air_tx || o->tx_state() != AIR_TX_ON) {
+			sm->air_end_wait = false;	// it ended some other way (a time-out, an abort)
+		} else if (!o->tx_tone_busy() || now_ms - sm->air_end_ms >= AIR_END_WAIT_MS) {
+			sm->air_end_wait = false;
+			o->tx_stop();
+		}
+	}
+#endif
 	if (sm->air_tx && o->tx_state() == AIR_TX_DONE) {
 		if (sm->air_keyed) {
 			sm->air_keyed = false;
@@ -6963,6 +7072,13 @@ static void air_tick(radio_sm_t *sm, uint32_t now_ms)
 	} else if (!rx && sm->view.state == RS_RX) {
 		end_reception(sm, now_ms);
 		changed(sm);
+#if CONFIG_SIG_TONES
+		// The call ended, the channel is free: the idle tone, when one is set (the default stays silent, as before). Not
+		// within a second of our own transmission, as FM's
+		if (now_ms - sm->tx_end_ms > 1000u && sig_local_on(sm, SIG_EV_IDLE)) {
+			sig_local(sm, SIG_EV_IDLE);
+		}
+#endif
 	}
 	outputs(sm);
 }
@@ -7081,6 +7197,11 @@ static void ptt_down(radio_sm_t *sm, uint32_t now_ms)
 		}
 #endif
 		if (!sm->air_tx) {
+#if CONFIG_BEEP
+			if (air_hold_start(sm, now_ms)) {
+				return;		// the permit plays first (air_tick keys)
+			}
+#endif
 			air_key(sm, now_ms, sm->view.ch.tx_hz);
 		}		// else the last transmission is still ending: air_tick keys again once it is done
 		return;
@@ -7164,6 +7285,9 @@ static void ptt_release(radio_sm_t *sm, bool roger, uint32_t now_ms)
 #endif
 	sm->ptt = false;
 	activity(sm, now_ms);
+#if CONFIG_AIR && CONFIG_BEEP
+	sm->air_permit_hold = false;	// let go before the key-up: nothing went out
+#endif
 	if (sm->host_audio) {
 		roger = false;		// the host sends its own audio, tones included
 	}
@@ -7176,6 +7300,11 @@ static void ptt_release(radio_sm_t *sm, bool roger, uint32_t now_ms)
 #if CONFIG_AIR
 	if (sm->air_tx && sm->view.state == RS_TX) {
 		const radio_air_ops_t *o = air_ops(sm);
+#if CONFIG_SIG_TONES
+		if (air_end_tone(sm, o, now_ms)) {
+			return;		// air_tick ends the transmission once the tone has gone out
+		}
+#endif
 		o->tx_stop();	// the frame on air is finished and the end sent; air_tick ends it at done
 		return;
 	}

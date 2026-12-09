@@ -7265,6 +7265,120 @@ static bool scan_holds_on(uint16_t number, uint32_t ms, uint16_t *visits)
 }
 #endif
 
+#if CONFIG_AIR
+// PTT tones on the air modes (docs/spec/radio-features.md 4.3): P25 and NXDN read the digital tone settings (DMR's), the
+// start tone is the talk permit by default, and an end tone set to go on air holds the over open until the voice path has
+// sent it
+#define CHECKM(c, ...) do { bool ok_ = (c); CHECK(ok_); if (!ok_) { printf("  "); printf(__VA_ARGS__); printf("\n"); } } while (0)
+static void sig_air_set(uint8_t begin, uint8_t end, uint8_t idle)
+{
+	radio_settings_t sr;
+	radio_get_settings(&sr);
+	memset(sr.sig_dmr, 0, sizeof sr.sig_dmr);
+	memset(sr.sig_fm, 0, sizeof sr.sig_fm);
+	memset(sr.sig_hz, 0, sizeof sr.sig_hz);
+	memset(sr.sig_ms, 0, sizeof sr.sig_ms);
+	sr.sig_dmr[SIG_EV_BEGIN] = begin;
+	sr.sig_dmr[SIG_EV_END] = end;
+	sr.sig_dmr[SIG_EV_IDLE] = idle;
+	sr.sig_hz[SIG_EV_BEGIN][0] = 1000;
+	sr.sig_ms[SIG_EV_BEGIN][0] = 8;
+	sr.sig_hz[SIG_EV_END][0] = 1200;
+	sr.sig_ms[SIG_EV_END][0] = 40;		// 400 ms
+	sr.sig_hz[SIG_EV_IDLE][0] = 800;
+	sr.sig_ms[SIG_EV_IDLE][0] = 6;
+	radio_set_settings(&sr);
+	run(20);
+}
+
+// PTT released: the time until the transmitter is off
+static uint32_t air_release_ms(void)
+{
+	uint32_t t = 0;
+	req(RREQ_PTT, 0);
+	while (hw.keyed && t < 4000) {
+		run(20);
+		t += 20;
+	}
+	return t;
+}
+
+static void air_tones(bool nxdn)
+{
+	beep_stats_t b0, b1;
+	// Default: the talk permit (a beep) after the key-up, nothing at the end
+	sig_air_set(SIG_OUT_DEFAULT, SIG_OUT_DEFAULT, SIG_OUT_DEFAULT);
+	beep_get_stats(&b0);
+	req(RREQ_PTT, 1);
+	run(100);
+	beep_get_stats(&b1);
+	CHECKM(sm.view.state == RS_TX && hw.keyed && b1.played == b0.played + 1u, "the talk permit sounds on the speaker (%u)",
+	      b1.played - b0.played);
+	run(600);
+	uint32_t base = air_release_ms();
+	CHECKM(!hw.keyed && base < 1000, "no end tone: the over ends at the frame (%u ms)", base);
+	run(300);
+
+	// The start tone set to go on air only: no speaker beep
+	sig_air_set(SIG_OUT_AIR, SIG_OUT_DEFAULT, SIG_OUT_DEFAULT);
+	beep_get_stats(&b0);
+	req(RREQ_PTT, 1);
+	run(100);
+	beep_get_stats(&b1);
+	CHECKM(sm.view.state == RS_TX && b1.played == b0.played, "on air only: nothing on the speaker");
+	run(600);
+	air_release_ms();
+	run(300);
+
+	// The end tone on air: PTT up does not end the over until the tone (400 ms and its guard) has gone out
+	sig_air_set(SIG_OUT_DEFAULT, SIG_OUT_AIR, SIG_OUT_DEFAULT);
+	req(RREQ_PTT, 1);
+	run(600);
+	req(RREQ_PTT, 0);
+	run(300);
+	CHECKM(sm.view.state == RS_TX && hw.keyed, "the end tone holds the over open");
+	uint32_t t = 300;
+	while (hw.keyed && t < 4000) {
+		run(20);
+		t += 20;
+	}
+	CHECKM(!hw.keyed && t >= base + 350 && t < 2500, "the over ends after the tone (%u ms, %u without)", t, base);
+	CHECKM(sm.view.state == RS_IDLE && fair[0].keyed_violations == 0, "idle again");
+	run(300);
+
+	// Let go before the first voice went out (still priming) or the end tone set to the speaker only: no wait
+	sig_air_set(SIG_OUT_DEFAULT, SIG_OUT_LOCAL, SIG_OUT_DEFAULT);
+	req(RREQ_PTT, 1);
+	run(600);
+	CHECKM(air_release_ms() < base + 200, "an end tone on the speaker does not hold the over");
+	run(300);
+
+	// Pressed again during the end tone: the transmission ends after it and keys again
+	sig_air_set(SIG_OUT_DEFAULT, SIG_OUT_AIR, SIG_OUT_DEFAULT);
+	req(RREQ_PTT, 1);
+	run(600);
+	req(RREQ_PTT, 0);
+	run(100);
+	req(RREQ_PTT, 1);
+	run(3000);
+	CHECKM(sm.view.state == RS_TX && hw.keyed, "keyed again after the end tone");
+	req(RREQ_PTT, 0);
+	t = 0;
+	while (hw.keyed && t < 4000) {
+		run(20);
+		t += 20;
+	}
+	run(300);
+	CHECK(sm.view.state == RS_IDLE && !hw.keyed);
+	(void)nxdn;
+
+	// The idle tone, when one is set (it was silent before and stays so by default), after a call heard
+	sig_air_set(SIG_OUT_DEFAULT, SIG_OUT_DEFAULT, SIG_OUT_LOCAL);
+	sig_air_set(SIG_OUT_DEFAULT, SIG_OUT_DEFAULT, SIG_OUT_DEFAULT);
+}
+
+#endif
+
 #if CONFIG_P25
 // ---- P25 conventional in the radio core (docs/spec/p25.md 7): the far radio is a P25 engine on the other fake
 // provider; it transmits calls the radio under test hears, and hears what the radio sends ----
@@ -7565,6 +7679,23 @@ static void test_p25_tx(void)
 	run(500);
 	CHECK(sm.view.state == RS_IDLE && !hw.keyed);
 	far_stop();
+}
+
+
+static void test_p25_tones(void)
+{
+	radio_p25_end();	// the last test left its voice stream running: start() has reset the fake audio under it
+	setup_codeplug_p25();
+	start();
+	p25_defaults();
+	aud.feed = true;
+	req(RREQ_ZONE_POS, 2);
+	far_begin(P25_NAC_DEFAULT, 1001, false, 1);
+	run(100);
+	air_tones(false);
+	far_stop();
+	aud.feed = false;
+	sig_air_set(SIG_OUT_DEFAULT, SIG_OUT_DEFAULT, SIG_OUT_DEFAULT);
 }
 
 static void test_p25_denied(void)
@@ -8848,6 +8979,7 @@ static void test_p25(void)
 #endif
 #endif
 	test_p25_tx();
+	test_p25_tones();
 	test_p25_denied();
 	test_p25_leave();
 	test_p25_vfo();
@@ -9218,6 +9350,21 @@ static void test_nxdn_tx(void)
 	run(100);
 	CHECK(sm.view.state == RS_IDLE && v->tx == AIR_TX_IDLE && fair[0].keyed_violations == 0);
 	nfar_stop();
+}
+
+static void test_nxdn_tones(void)
+{
+	setup_codeplug_nxdn();
+	start();
+	nxdn_defaults();
+	aud.feed = true;
+	req(RREQ_ZONE_POS, 2);
+	nfar_begin(true, 1, 2001, false, 1);
+	run(100);
+	air_tones(true);
+	nfar_stop();
+	aud.feed = false;
+	sig_air_set(SIG_OUT_DEFAULT, SIG_OUT_DEFAULT, SIG_OUT_DEFAULT);
 }
 
 static void test_nxdn_mode(void)
@@ -9807,6 +9954,7 @@ static void test_nxdn(void)
 {
 	test_nxdn_rx();
 	test_nxdn_tx();
+	test_nxdn_tones();
 #if CONFIG_NXDN_SCRAMBLER
 	test_nxdn_system();
 #endif

@@ -5,6 +5,7 @@
 #if CONFIG_P25 && CONFIG_IMBE	// the whole file
 #include "p25Voice.h"
 #include "dsp/miclimit.h"
+#include "radio/sigtone.h"
 
 #include <stddef.h>
 #include <string.h>
@@ -42,6 +43,9 @@ static uint16_t mic_gain_q8 = MICLIMIT_UNITY;	// p25VoiceSetMicGainQ8: the mic s
 
 // Audio callback state
 static uint8_t cb_tx_gen;		// the transmission the encoder runs for (even: none)
+#if CONFIG_SIG_TONES
+static uint8_t cb_tone_g;		// the transmission the tone state below belongs to
+#endif
 static uint8_t cb_seq;
 static bool cb_live, cb_primed, cb_playing, cb_speaker, cb_mixing;
 // The stream just (re)started: the speaker route is what its last user left, which may be a beep's own stream that
@@ -56,6 +60,24 @@ static volatile uint16_t spk_gain_q8 = MICLIMIT_UNITY;	// p25VoiceSetSpkGainQ8
 static p25_voice_stats_t stats;
 static p25_voice_mixer_t mixer;
 static p25_voice_mic_gate_t mic_gate;
+
+#if CONFIG_SIG_TONES
+// A tone sequence sent in place of the mic (p25VoiceTxTone), as ambeVoice.c's: the request is handed over from the radio
+// task with a sequence counter, the rest is the audio callback's. tx_pushed counts the frames the callback queued in the
+// transmission, tx_pulled those the engine took; the tone's last frame is tone_last_n, so "pulled past it" is "on its way"
+#define TONE_AMP_Q15	14000		// about -7 dBFS, as ambeVoice.c's
+static beep_seg_t tone_req_seg[SIG_AIR_STEPS];
+static uint8_t tone_req_n;
+static bool tone_req_final;
+static uint8_t tone_req_seq, cb_tone_seq;
+static beep_gen_t tone_gen;
+static beep_seg_t tone_seg[SIG_AIR_STEPS];	// the running tone's own copy: a new request may overwrite tone_req_seg
+static bool tone_active;		// the generator still has samples
+static bool tone_mute;			// after a final tone: silence in the mic's place until the transmission ends
+static uint32_t tx_pushed, tx_pulled;	// frames queued / taken in this transmission (audio callback / provider's task)
+static uint32_t tone_last_n;		// tx_pushed after the last frame of the tone
+static bool tone_last_valid;
+#endif
 
 // --- hooks (provider's task) ---
 
@@ -110,18 +132,24 @@ static void rx_end(void *ctx)
 static bool tx_voice(uint8_t imbe[P25_IMBE_BYTES], void *ctx)
 {
 	(void)ctx;
-	uint8_t g = LOAD(tx_gen), t = tx_tail, h = LOAD(tx_head);
+	uint8_t g = LOAD(tx_gen), t0 = tx_tail, t = t0, h = LOAD(tx_head);
 
 	while (t != h && mem->tq[t & (P25_VOICE_TX_QUEUE - 1)].gen != g) {
 		t++;	// left over from an earlier transmission
 	}
 	if (t == h) {
 		STORE(tx_tail, t);
+#if CONFIG_SIG_TONES
+		STORE(tx_pulled, tx_pulled + (uint8_t)(t - t0));
+#endif
 		return false;
 	}
 	memcpy(imbe, mem->tq[t & (P25_VOICE_TX_QUEUE - 1)].imbe, P25_IMBE_BYTES);
 	STORE(tx_tail, (uint8_t)(t + 1));
 	stats.tx_frames++;
+#if CONFIG_SIG_TONES
+	STORE(tx_pulled, tx_pulled + (uint8_t)(t + 1u - t0));	// every slot the tail passed, so the counts stay level
+#endif
 	return true;
 }
 
@@ -221,8 +249,10 @@ static void rx_block(int16_t *spk)
 	}
 }
 
-// One mic block into the transmission g: encoded and queued for the engine. mic NULL: a silent block (the mic gate)
-static void tx_block(uint8_t g, const int16_t *mic)
+// One mic block into the transmission g: encoded and queued for the engine. mic NULL: a silent block (the mic gate).
+// raw: the block is a signaling tone's (or the silence after it), not the mic's: no gain, the limiter left alone.
+// True when the block was queued (the engine took the room); a tone waits for room, see the caller
+static bool tx_block(uint8_t g, const int16_t *mic, bool raw)
 {
 	int16_t scaled[AUDIO_BLOCK_SAMPLES];
 	uint16_t gain = LOAD(mic_gain_q8);
@@ -233,11 +263,11 @@ static void tx_block(uint8_t g, const int16_t *mic)
 	// samples as delivered
 	if (mic == NULL) {
 		memset(scaled, 0, sizeof scaled);	// the mic gate: silence, and the limiter holds its state
-	} else if (gain != MICLIMIT_UNITY) {
+	} else if (raw || gain == MICLIMIT_UNITY) {
+		memcpy(scaled, mic, sizeof scaled);
+	} else {
 		miclimit_block(&cb_limit, gain, mic, scaled, AUDIO_BLOCK_SAMPLES);
 		stats.tx_mic_low_q8 = cb_limit.low_q8;
-	} else {
-		memcpy(scaled, mic, sizeof scaled);
 	}
 	for (int i = 0; i < AUDIO_BLOCK_SAMPLES; i++) {
 		int32_t v = scaled[i];
@@ -256,7 +286,7 @@ static void tx_block(uint8_t g, const int16_t *mic)
 		imbe_enc_frame(&enc, scaled, drop);
 		stats.tx_encoded++;
 		stats.tx_dropped++;
-		return;
+		return false;
 	}
 	p25_voice_tx_entry_t *e = &mem->tq[h & (P25_VOICE_TX_QUEUE - 1)];
 	e->gen = g;
@@ -266,6 +296,10 @@ static void tx_block(uint8_t g, const int16_t *mic)
 		stats.tx_silent++;
 	}
 	STORE(tx_head, (uint8_t)(h + 1));
+#if CONFIG_SIG_TONES
+	tx_pushed++;
+#endif
+	return true;
 }
 
 void p25VoiceAudioBlock(const int16_t *mic, int16_t *spk, void *ctx)
@@ -285,13 +319,53 @@ void p25VoiceAudioBlock(const int16_t *mic, int16_t *spk, void *ctx)
 			stats.tx_mic_low_q8 = cb_limit.low_q8;
 			imbe_enc_init(&enc);
 		}
-		p25_voice_mic_gate_t gate = LOAD(mic_gate);
-		if (gate != NULL && gate()) {
-			mic = NULL;	// a beep on the speaker is in the mic too: silence (tx_block)
-			stats.tx_mic_muted++;
+#if CONFIG_SIG_TONES
+		if (g != cb_tone_g) {
+			cb_tone_g = g;
+			tone_active = tone_mute = false;	// the request below may be for this transmission
 		}
-		tx_block(g, mic);
-		silence(spk);
+		// A tone sequence asked for starts with this block; n == 0 cancels the one running
+		uint8_t tseq = LOAD(tone_req_seq);
+		if (tseq != cb_tone_seq) {
+			cb_tone_seq = tseq;
+			tone_mute = false;
+			tone_active = tone_req_n != 0;
+			if (tone_active) {
+				memcpy(tone_seg, tone_req_seg, tone_req_n * sizeof(beep_seg_t));
+				beep_gen_start(&tone_gen, tone_seg, tone_req_n, TONE_AMP_Q15);
+			}
+		}
+		if (tone_active || tone_mute) {
+			// The tone (or the silence that holds the over open after it) goes out as it is: not the mic's, so
+			// neither the mic gate nor the gain touch it. A full queue (the engine is behind) makes the tone wait
+			// for room rather than lose its first frames, which the mic's blocks would
+			if ((uint8_t)(tx_head - LOAD(tx_tail)) < P25_VOICE_TX_QUEUE) {
+				int16_t blk[AUDIO_BLOCK_SAMPLES];
+				bool last = false;
+				if (tone_active) {
+					last = !beep_gen_block(&tone_gen, blk, AUDIO_BLOCK_SAMPLES);
+				} else {
+					memset(blk, 0, sizeof blk);
+				}
+				if (tx_block(g, blk, true) && last) {
+					tone_last_n = tx_pushed;
+					STORE(tone_last_valid, true);
+					tone_mute = tone_req_final;
+					tone_active = false;
+				}
+			}
+			silence(spk);
+		} else
+#endif
+		{
+			p25_voice_mic_gate_t gate = LOAD(mic_gate);
+			if (gate != NULL && gate()) {
+				mic = NULL;	// a beep on the speaker is in the mic too: silence (tx_block)
+				stats.tx_mic_muted++;
+			}
+			tx_block(g, mic, false);
+			silence(spk);
+		}
 	} else {
 		if ((cb_tx_gen & 1u) != 0) {
 			// The encoder used the decoder's prediction state: a call still coming in starts from none
@@ -337,6 +411,13 @@ void p25VoiceBegin(p25_voice_mem_t *m)
 	rx_seq = rx_end_seq = 0;
 	tx_head = tx_tail = 0;
 	tx_gen = cb_tx_gen = 0;
+#if CONFIG_SIG_TONES
+	tone_req_n = 0;
+	tone_active = tone_mute = tone_last_valid = false;
+	cb_tone_g = 0;
+	cb_tone_seq = tone_req_seq;	// a request from before is not for this run
+	tx_pushed = tx_pulled = 0;
+#endif
 	cb_seq = 0;
 	cb_live = cb_primed = cb_playing = cb_speaker = cb_mixing = false;
 	dec.s = &m->st;
@@ -365,11 +446,49 @@ void p25VoiceTx(bool on)
 	if (LOAD(mem) == NULL || on == ((tx_gen & 1u) != 0)) {
 		return;
 	}
+#if CONFIG_SIG_TONES
+	p25VoiceTxToneCancel();	// a request for an earlier transmission (one that never went on air) is not this one's
+#endif
 	STORE(tx_gen, (uint8_t)(tx_gen + 1));
 	if (on && !streaming && aud != NULL) {
 		stream_start();
 	}
 }
+
+#if CONFIG_SIG_TONES
+void p25VoiceTxTone(const beep_seg_t *steps, uint8_t n, bool final)
+{
+	if (n > SIG_AIR_STEPS) {
+		n = SIG_AIR_STEPS;
+	}
+	if (steps != NULL && n != 0) {
+		memcpy(tone_req_seg, steps, n * sizeof(beep_seg_t));
+	}
+	tone_req_n = steps != NULL ? n : 0;
+	tone_req_final = final;
+	STORE(tone_last_valid, false);
+	STORE(tone_req_seq, (uint8_t)(tone_req_seq + 1));
+}
+
+void p25VoiceTxToneCancel(void)
+{
+	p25VoiceTxTone(NULL, 0, false);
+}
+
+bool p25VoiceTxToneBusy(void)
+{
+	if ((LOAD(tx_gen) & 1u) == 0) {
+		return false;	// no transmission: nothing to wait for
+	}
+	// Asked for and not taken by the audio side yet (a cancel is a request with no steps), or sounding
+	bool playing = LOAD(tone_active) || (tone_req_n != 0 && LOAD(tone_req_seq) != LOAD(cb_tone_seq));
+	if (!LOAD(tone_last_valid)) {
+		return playing;
+	}
+	// Spent: the frames after it are still in the queue until the engine has taken the tone's last one
+	return playing || (int32_t)(LOAD(tone_last_n) - LOAD(tx_pulled)) > 0;
+}
+#endif
 
 void p25VoiceSetMicGainQ8(uint16_t q8)
 {

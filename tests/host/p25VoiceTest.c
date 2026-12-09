@@ -463,6 +463,88 @@ static void testRouteTakeover(void)
 	p25VoiceEnd();
 }
 
+// A tone sequence in place of the mic (p25VoiceTxTone): from the first block, at its own level (no mic gate, no gain),
+// paced by the encoder's queue so none of it is lost; final mutes the mic after it; busy until the engine has taken
+// the tone's last frame; a request for a transmission that never started does not leak into the next one
+static void testTxTone(void)
+{
+	uint8_t f[P25_IMBE_BYTES];
+	int16_t mic[AUDIO_BLOCK_SAMPLES], spk[AUDIO_BLOCK_SAMPLES];
+	beep_seg_t one[] = { { 1000, 60 } };	// three blocks
+
+	begin();
+	p25VoiceSetMicGate(gate_on);	// a gate that is always on: the tone is not the mic's and goes through it
+	p25VoiceSetMicGainQ8(512);
+	CHECK(!p25VoiceTxToneBusy(), "no transmission: nothing to wait for");
+	p25VoiceTx(true);
+	p25VoiceTxTone(one, 1, true);
+	CHECK(p25VoiceTxToneBusy(), "asked for: busy");
+	for (int i = 0; i < 6; i++) {
+		mic_block(mic, 8000);
+		p25VoiceAudioBlock(mic, spk, NULL);
+	}
+	CHECK(p25VoiceTxToneBusy(), "frames not taken: busy");
+	int got = 0;
+	while (hk->tx_voice(f, NULL))
+		got++;
+	CHECK(got == 6, "six frames queued (%d)", got);
+	CHECK(!p25VoiceTxToneBusy(), "all taken: not busy");
+	p25VoiceTx(false);
+	p25VoiceSetMicGate(NULL);
+	p25VoiceSetMicGainQ8(256);
+
+	// The tone's blocks go out as signal at the tone's own level, and the mic gate does not touch them
+	begin();
+	p25VoiceTx(true);
+	p25VoiceTxTone(one, 1, true);
+	for (int i = 0; i < 6; i++) {
+		mic_block(mic, 8000);
+		p25VoiceAudioBlock(mic, spk, NULL);
+	}
+	p25_voice_stats_t s;
+	p25VoiceGetStats(&s);
+	CHECK(s.tx_encoded == 6 && s.tx_silent < 6, "the tone encodes as signal (%u silent of %u)", s.tx_silent, s.tx_encoded);
+	CHECK(s.tx_mic_peak > 0 && s.tx_mic_peak <= 16000, "the tone's own level, not the mic's (%u)", s.tx_mic_peak);
+	CHECK(s.tx_mic_muted == 0, "the mic gate did not count the tone's blocks");
+	p25VoiceTx(false);
+
+	// A tone queue that is full waits for room: ten frames of tone, eight places, none dropped
+	begin();
+	beep_seg_t ten[] = { { 1500, 200 } };
+	p25VoiceTx(true);
+	p25VoiceTxTone(ten, 1, false);
+	for (int i = 0; i < 14; i++) {
+		mic_block(mic, 8000);
+		p25VoiceAudioBlock(mic, spk, NULL);
+	}
+	p25VoiceGetStats(&s);
+	CHECK(s.tx_dropped == 0, "waits for room: %u dropped", s.tx_dropped);
+	got = 0;
+	for (int n = 0; n < 8; n++) {
+		while (hk->tx_voice(f, NULL))
+			got++;
+		for (int i = 0; i < 3; i++) {
+			mic_block(mic, 8000);
+			p25VoiceAudioBlock(mic, spk, NULL);
+		}
+	}
+	CHECK(got >= 10, "the whole tone comes out (%d)", got);
+	p25VoiceTx(false);
+
+	// A request made for a transmission that never started is not the next one's
+	begin();
+	p25VoiceTxTone(one, 1, true);
+	p25VoiceTx(true);
+	CHECK(!p25VoiceTxToneBusy(), "a stale request is dropped when a transmission starts");
+	for (int i = 0; i < 3; i++) {
+		mic_block(mic, 8000);
+		p25VoiceAudioBlock(mic, spk, NULL);
+	}
+	p25VoiceGetStats(&s);
+	CHECK(s.tx_mic_peak > 0 && s.tx_mic_muted == 0, "the mic goes out");
+	p25VoiceTx(false);
+}
+
 int main(void)
 {
 	p25VoiceInit(&audio);
@@ -475,6 +557,7 @@ int main(void)
 	testMicGainLimiter();
 	testSpkVoiceGain();
 	testRouteTakeover();
+	testTxTone();
 	printf("p25VoiceTest: %d checks, %d failed\n", checks, failures);
 	return failures ? 1 : 0;
 }
