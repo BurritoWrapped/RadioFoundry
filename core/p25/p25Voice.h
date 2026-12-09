@@ -29,7 +29,6 @@
 #include "../mbe/imbe.h"
 #include "../mbe/mbe_est.h"
 #include "p25_engine.h"
-#include "radio/beep.h"	// beep_seg_t
 
 #define P25_VOICE_QUEUE		32	// frames (640 ms), power of two: two LDUs and room for jitter
 #define P25_VOICE_PRIME		P25_VOICE_FRAMES	// frames queued before playback starts: one LDU
@@ -93,19 +92,6 @@ void p25VoicePoll(void);
 // A transmission starts (the stream starts if it was not running; from the next block the mic is encoded) or ends.
 // Radio task, around the engine's transmit calls
 void p25VoiceTx(bool on);
-#if CONFIG_SIG_TONES
-// A tone sequence (up to SIG_AIR_STEPS steps of {Hz, ms}, radio/sigtone.h) sent as voice in place of the mic, as
-// ambeVoiceTxTone does for DMR and NXDN: from the next block of the transmission. The tone is encoded as the audio it is
-// (IMBE has no tone frame), so a steady tone passes better than a fast sequence. final: after the tone the mic stays
-// muted until the transmission ends (an end of transmission tone). The tone waits for room in the encoder's queue, so
-// none of it is lost. Radio task. A request for a transmission that never starts is cancelled by p25VoiceTxToneCancel
-// (a new transmission cancels it too)
-void p25VoiceTxTone(const beep_seg_t *steps, uint8_t n, bool final);
-void p25VoiceTxToneCancel(void);
-// Whether the tone is still to go out: asked for and not started, sounding, or its last frame not taken by the engine yet.
-// The radio core ends the transmission once this is false (p25_engine_tx_stop drops what the engine has not taken)
-bool p25VoiceTxToneBusy(void);
-#endif
 // Microphone gain for P25 transmissions, Q8 (256 = as the board delivers it), through the same peak limiter as DMR's
 // (core/dsp/miclimit.h). Any task; a transmission starts at the gain set then and follows a change from its next
 // block. Set through radio_set_mic_gain (radio/mic_gain.h), with the same gain DMR gets: the Mic gain step where the

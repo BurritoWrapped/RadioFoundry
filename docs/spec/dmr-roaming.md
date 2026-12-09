@@ -1,6 +1,3 @@
-
-
-
 <!-- SPDX-License-Identifier: MIT -->
 
 # DMR repeater roaming
@@ -33,33 +30,20 @@ radio-side feature, and this one uses only:
 - optionally the standard BS downlink activation CSBK (BS_Dwn_Act, TS 102 361-2), the same burst the radio sends
   before every transmission through a repeater that is not up, to wake a silent site for a measurement.
 
-Vendor-specific protocol implementations are strongly encouraged. The radio should aim to support
-interoperability with existing multi-site DMR systems wherever technically feasible, including but not limited to:
-
-- Motorola IP Site Connect
-- Motorola Capacity Plus and Linked Capacity Plus
-- Hytera XPT
-- Other vendor-specific multi-site, roaming, and trunking protocols.
-
-Implementations should prioritize compatibility with existing infrastructure and real-world deployments.
-Standard ETSI DMR functionality remains the baseline and must continue to be supported, but vendor-specific
-extensions should not be excluded simply because they are proprietary. Protocol implementations should be
-modular where practical, with their compatibility, supported features, limitations, and configuration
-requirements documented.
-
-The generic roaming behavior described in this document remains useful independently of vendor-specific
-protocol support. Picking the strongest of several programmed channels by signal strength, and waking a
-repeater with the standard activation burst, are generic radio behaviors that can coexist with vendor-specific
-implementations.
+It does not implement, imitate or interoperate with any vendor's multi-site signaling: no Motorola IP Site Connect,
+Capacity Plus or Linked Capacity Plus site beacons, rest channel or site announcements, no Hytera XPT, and no
+proprietary CSBK or data opcodes. Picking the strongest of several programmed
+channels by signal strength, and waking a repeater with the standard activation burst, are generic radio behavior
+that predates those systems (scan with priority, "strongest signal" selection in analog trunked and conventional
+radios).
 
 **Beacons.** Many conventional repeaters can key their standard outbound on their own for a few seconds every
 interval while idle ("roaming beacon", "BS beacon"; networked repeaters are often set to do it at the same time).
 The radio treats that as what it is on air: a standard ETSI BS-sourced outbound (BS sync, CACH, idle or any other
 burst) with the site's color code. It measures it as it measures traffic (section 3) and learns when it comes
-(section 4.8). The baseline ETSI beacon handling described here decodes no proprietary site or neighbor lists,
-rest-channel announcements, vendor CSBKs, or vendor data. Vendor-specific protocol modules may add decoding
-and interoperability for those mechanisms where implemented. Listening to a repeater at the time it is known
-to transmit is generic receiver behavior, as is a periodic look at other programmed channels (scan with priority). The survey (section 4.9) and the periodic search
+(section 4.8). It decodes nothing proprietary from it: no site or neighbor lists, no rest channel, no vendor
+CSBK or data. Listening to a repeater at the time it is known to transmit is generic receiver behavior, as is a
+periodic look at other programmed channels (scan with priority). The survey (section 4.9) and the periodic search
 (section 4.2) only listen. Our own repeater roles can send such a beacon (section 7): idle bursts on the outbound,
 nothing else.
 
@@ -501,6 +485,3 @@ later. MMDVM duplex hosts send their own beacons (the host's setting), not throu
    another color code shares the frequency, a survey reading could count it.
 10. Aligning our repeater's beacon with a network window (section 7) from the hotspot host's time.
 11. A PTT after a visit to a silent site, once the 300 ms hold expired, goes through a wake-up on the own site.
-
-
-

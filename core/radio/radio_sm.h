@@ -375,14 +375,6 @@ typedef struct {
 	// An air-framed mode (P25, NXDN; radio_air.h)
 	bool air_tx;			// a transmission runs in the engine (from prepare until it is done and cleared)
 	bool air_keyed;			// board.radio->tx() keyed for it (until tx_off)
-#if CONFIG_BEEP
-	bool air_permit_hold;		// PTT is down and the talk permit plays before the key-up (CAP_BEEP_NOT_ON_AIR); air_tick keys
-	uint32_t air_permit_ms;		// when the hold began
-#endif
-#if CONFIG_SIG_TONES
-	bool air_end_wait;		// PTT is up and our end tone is going out: the engine is told to end once it has
-	uint32_t air_end_ms;		// when the wait began
-#endif
 #endif
 #if CONFIG_P25
 #if CONFIG_P25_TRUNK

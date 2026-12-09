@@ -114,9 +114,6 @@ void ambeVoiceSetMicGainQ8(uint16_t q8);
 // starts is cancelled by ambeVoiceTxToneCancel (the stack's end of transmission drops it too, in the audio callback)
 void ambeVoiceTxTone(const beep_seg_t *steps, uint8_t n, bool final);
 void ambeVoiceTxToneCancel(void);
-// Whether a tone is still to go out in the transmission running (the call stack's busy hook, for a mode that has no such
-// hook: NXDN's radio core waits for it before it ends the transmission)
-bool ambeVoiceTxToneBusy(void);
 #endif
 void ambeVoiceSetTestSignal(bool on);
 bool ambeVoiceTestSignal(void);

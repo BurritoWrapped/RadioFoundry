@@ -611,17 +611,15 @@ beeps are mixed in, so beeps keep their level. 0 = as decoded. Tests: `p25VoiceT
 
 ### 4.3 Signaling tones (CONFIG_SIG_TONES)
 
-Short tone sequences at three events, on the speaker, on air or both, set separately for FM and for the digital voice
-modes (`core/radio/sigtone.h`, Settings > Sound). DMR, P25 and NXDN read the same set (`sig_dmr`, the "DMR" rows of the
-menu and the codeplug's keys): they send a tone the same way, as voice from the vocoder, and an air-framed channel
-(P25, NXDN) is not FM. Each sequence is up to 10 steps of `{Hz, ms}` (`SIG_STEPS`), at most 900 ms in
+Short tone sequences at three events, on the speaker, on air or both, set separately for DMR and for FM
+(`core/radio/sigtone.h`, Settings > Sound). Each sequence is up to 10 steps of `{Hz, ms}` (`SIG_STEPS`), at most 900 ms in
 all (`SIG_MAX_MS`), a pause being a step of 0 Hz: the shape of the rows of a CPS alert tone page.
 
 | Event | Where it fires | Default (the output setting 0) |
 |---|---|---|
-| start (`SIG_EV_BEGIN`) | DMR: the talk permit's place. P25, NXDN: once keyed (before it, on a board with `CAP_BEEP_NOT_ON_AIR`). FM: when the transmitter keys | DMR, P25, NXDN: the talk permit (`talk_permit`). FM: none |
-| end (`SIG_EV_END`) | DMR, P25, NXDN: our transmission is over. FM: PTT released | DMR, P25, NXDN: none. FM: the roger beep, if `roger_beep` is on |
-| idle (`SIG_EV_IDLE`) | DMR: a call heard ended. P25, NXDN: the call on the channel ended. FM: the squelch closed after a reception | DMR: the call end beep. P25, NXDN, FM: none |
+| start (`SIG_EV_BEGIN`) | DMR: the talk permit's place. FM: when the transmitter keys | DMR: the talk permit (`talk_permit`). FM: none |
+| end (`SIG_EV_END`) | DMR: our transmission is over. FM: PTT released | DMR: none. FM: the roger beep, if `roger_beep` is on |
+| idle (`SIG_EV_IDLE`) | DMR: a call heard ended. FM: the squelch closed after a reception | DMR: the call end beep. FM: none |
 
 Output (`sig_out_t`): *default* leaves the row above as it was and an older settings record reads it, *off* silences
 the event (the talk permit, the call end beep and the roger beep included), *speaker*, *on air* and *speaker + air*
@@ -647,8 +645,6 @@ and carried but do nothing.
 |---|---|
 | DMR start | `ambeVoiceTxTone` is asked for as PTT goes down; the encoder sends the sequence in place of the microphone from the transmission's first block, after the headers. The encoder waits for room in its queue (`AMBE_VOICE_QUEUE`, 8 frames) before each block of the tone, so none of it is lost to an overflow |
 | DMR end | asked for as PTT is let go while on air, with the microphone muted after it (`final`). The call stack holds the over open while the source is busy (`dmr_voice_source_t.busy`: the tone not yet pulled), one superframe at a time, at most `DMR_CALL_TX_TAIL_HOLDS` (3, about 1.1 s). A time-out ends the over at once |
-| P25, NXDN start | `radio_air_ops_t.tx_tone` is asked for right after the provider starts (`air_start_tone`), with the guard in front. P25: `p25VoiceTxTone`, the same request and generator as DMR's, the audio callback encoding the tone as the IMBE frames it is (IMBE has no tone frame). NXDN: `ambeVoiceTxTone`, the DMR path's, so a tone frame |
-| P25, NXDN end | PTT let go while the transmission is on: `air_end_tone` asks for the chain with the guard behind it (`final`) and the engine is not told to end (`tx_stop`) yet. `air_tick` ends it once `tx_tone_busy` is false (`p25VoiceTxToneBusy`, `ambeVoiceTxToneBusy`: the tone not yet taken by the engine), at most `AIR_END_WAIT_MS` (`SIG_MAX_MS`, the guard and 1.5 s) after. The engine drops frames it has not taken when it ends, which is why it waits. A time-out or an abort ends it at once |
 | FM end | `roger_poll` steps through the sequence with `hal_radio_t.tx_tone`, from each step's own start (a step begins at the first poll, `RADIO_POLL_MS`, after its time), then unkeys. The default is the two step roger beep. A board with no `tx_tone` sends none |
 
 The tone is encoded as a tone frame (`VOCODER_OPT_TONE_FRAMES`) with the noise reduction off while it plays, and the
@@ -662,9 +658,7 @@ link that drops the first or last frames of a transmission (a hotspot, a repeate
 silence and not the tone. The guard counts in the tone's length for the tail hold: 900 ms and the longer guard (1000 ms) are inside the
 three superframes (1080 ms) the over is held for.
 
-On the speaker the start tone follows the board: a board with `CAP_BEEP_NOT_ON_AIR` plays a DMR, P25 or NXDN start tone before keying
-(P25 and NXDN: `air_hold_start` holds the key-up while the short permit plays, `AIR_PERMIT_MIN_MS` 40 ms to `AIR_PERMIT_MAX_MS` 400 ms, and
-`air_tick` keys; a trunked P25 call, keyed on its grant, has no speaker start tone on such a board),
+On the speaker the start tone follows the board: a board with `CAP_BEEP_NOT_ON_AIR` plays a DMR start tone before keying,
 in the talk permit's hold (`permit_before_key`), and plays the FM start tone on the speaker as it keys (only the DMR engine closes the audio path). A board with `hal_radio_t.tx_tone_side` (the modem's sidetone) hears an FM start tone set to speaker + air from the tone sent on air: the core turns the sidetone on with the tone and off when it ends, and plays no separate beep. The end
 tone plays once the transmitter is off, and on a board whose audio path is closed while the DMR engine sends its last burst
 (`hal_audio_t.speaker_blocked`) a little after that: audio queued while the path is closed is dropped when it opens, so the
