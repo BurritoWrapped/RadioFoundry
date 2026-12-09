@@ -17,6 +17,7 @@ import { nameCheck } from "../static/js/codeplug/modebytes.js";
 import { decodeConv, encodeConv, decodeUnit, decodeTsys, p25System, NAC_ANY } from "../static/js/codeplug/mode_p25.js";
 import { t3System, OPTS as T3_OPTS } from "../static/js/codeplug/mode_t3.js";
 import { aesSystem, randomAesKey } from "../static/js/codeplug/mode_aes.js";
+import { capplusSystem, capplusKind, decodeCapplus, encodeCapplus, radioRepeater, CP_CHANS, KIND } from "../static/js/codeplug/mode_capplus.js";
 
 const VECTORS = new URL("../../tests/vectors/channel-modes.txt", import.meta.url);
 const bytes = (s) => (s === "-" ? null : Uint8Array.from(s.match(/../g) ?? [], (x) => parseInt(x, 16)));
@@ -312,6 +313,209 @@ test("a system of either type with no control channel is flagged", () => {
 	for (const type of [1, 3]) m.systems.push(newSystem(m, type, `S${type}`));
 	const flagged = validate(m).filter((x) => x.code === "mode_no_control").map((x) => x.item.type);
 	assert.deepEqual(flagged.sort(), [1, 3]);
+});
+
+// --- MOTOTRBO trunked: Capacity Plus, Linked Capacity Plus, Connect Plus (mototrbo-trunked-codeplug.md) ---
+
+test("vectors: MOTOTRBO trunked system block and repeater entries, as the radio reads them", () => {
+	const sys = vectors("cpsys");
+	assert.ok(sys.length >= 20);
+	for (const l of sys) {
+		const w = l.split(" ");
+		const s = decodeCapplus(bytes(w[0]));
+		if (w[1] === "-") {
+			assert.ok(s.kind > KIND.cnp, l);	// a kind the radio doesn't run
+			continue;
+		}
+		const [kind, opts, loss, home, hold, net] = w.slice(1).map((x) => parseInt(x, 16));
+		assert.equal(s.kind, kind, l);
+		// Connect Plus reads only the private call and monitor bits
+		const read = (s.allCall ? 1 : 0) | (s.privateCalls ? 2 : 0) | (s.monitor ? 4 : 0) | (s.emergency ? 8 : 0) | (s.acceptBadCrc ? 0x10 : 0);
+		assert.equal(kind === KIND.cnp ? read & 0x06 : read, opts, l);
+		assert.equal(s.lossS * 1000, loss, l);
+		assert.equal(kind === KIND.capplus ? 0 : s.homeSite, home, l);	// a Cap+ system keeps the field, the radio ignores it
+		assert.equal(s.fallbackHold, hold, l);
+		assert.equal(kind === KIND.cnp ? s.network : 0, net, l);
+	}
+	const cls = capplusSystem.classes[0];
+	const chans = vectors("cpchan");
+	assert.ok(chans.length >= 24);
+	for (const l of chans) {
+		const w = l.split(" ");
+		const body = bytes(w[3]);
+		const kind = parseInt(w[0], 16);
+		const r = radioRepeater(kind, parseInt(w[1], 16), parseInt(w[2], 16), body);
+		if (w[4] === "0") {
+			assert.equal(r, null, l);
+			continue;
+		}
+		const [site, num, cc, flag, rx, tx] = w.slice(5).map((x) => parseInt(x, 16));
+		const cnp = kind === KIND.cnp;
+		assert.deepEqual(r, { site, num, cc, revert: !cnp && flag === 1, control: cnp && flag === 1, rxHz: rx, txHz: tx }, l);
+		assert.equal(cls.decode(body).cc, cc, l);
+	}
+});
+
+test("Capacity Plus block: bytes the editor doesn't know are kept; a known block round-trips byte for byte", () => {
+	for (const b of ["000000000000", "011F000A031E", "FFFFFF0A0F1E", "FEE0FF41001E0055", "021F00020C1E8DF0"]) {
+		const v = bytes(b);
+		assert.equal(hexOf(encodeCapplus(decodeCapplus(v), v)), b);
+	}
+	assert.equal(hexOf(encodeCapplus(capplusSystem.newFields(), null)), "000B00000000");
+	// Connect Plus: the block grows to hold the Network ID; its 4 high bits are kept
+	assert.equal(hexOf(encodeCapplus({ ...capplusSystem.newFields(), kind: KIND.cnp, network: 141 }, null)), "020B000000008D00");
+	assert.equal(hexOf(encodeCapplus({ ...decodeCapplus(bytes("0200000000008DF0")), network: 0xFFF }, bytes("0200000000008DF0"))), "020000000000FFFF");
+	// the radio's cap: a loss time is written at most 65 s
+	assert.equal(encodeCapplus({ ...capplusSystem.newFields(), lossS: 200 }, null)[3], 65);
+});
+
+// A codeplug with a Linked Capacity Plus system, its repeaters and a channel on it
+function capSample() {
+	const m = empty();
+	const tg = newContact({ name: "TG 5", id: 5 });
+	m.contacts.push(tg);
+	const plain = newChannel({ name: "Plain FM" });
+	const cap = newChannel({ name: "Cap Ops", contact: tg });
+	m.channels.push(plain, cap);
+	const s = newSystem(m, 6, "Metro");
+	Object.assign(s.fields, { kind: KIND.lcp, homeSite: 2, lossS: 7, fallbackHold: 45, monitor: true });
+	s.ownId = 1234;
+	s.tx = true;	// never written: the type is listen only
+	s.entries.push({ cls: 0, group: 1, control: false, flags: 0, chan: 40, rxHz: 452000000, txHz: 0, cc: 1 });
+	s.entries.push({ cls: 0, group: 2, control: true, flags: 0, chan: 1, rxHz: 451000000, txHz: 456000000, cc: 3 });
+	s.entries.push({ cls: 0, group: 2, control: true, flags: 0, chan: 2, rxHz: 451025000, txHz: 456025000, cc: 3 });
+	m.systems.push(s);
+	numberAll(m);
+	setKind(m, cap, 6);
+	cap.system = s;
+	cap.fallback = plain;
+	syncModes(m);
+	return { m, s, cap, plain };
+}
+
+test("Capacity Plus: a system, its repeaters and a channel round-trip; listen only and receive only", () => {
+	const { m, s, cap } = capSample();
+	assert.equal(cap.tagTx, false, "a new channel of the kind never transmits");
+	assert.equal(cap.rxHz, 451000000, "the record holds the first trunked repeater");
+	const img = encode(m);
+	const d = decode(img);
+	const s2 = d.systems.find((x) => x.type === 6), c2 = d.channels.find((x) => x.name === "Cap Ops");
+	assert.deepEqual(s2.fields, s.fields);
+	assert.equal(s2.ownId, 1234);
+	assert.equal(s2.tx, false);
+	assert.deepEqual(s2.entries.map((e) => [e.group, e.control, e.chan, e.rxHz, e.txHz, e.cc]),
+		[[1, false, 40, 452000000, 0, 1], [2, true, 1, 451000000, 456000000, 3], [2, true, 2, 451025000, 456025000, 3]]);
+	assert.equal(c2.kind, 6);
+	assert.equal(c2.system, s2);
+	assert.equal(c2.tagTx, false);
+	assert.equal(c2.rxOnly, true);
+	assert.equal(c2.fallback, d.channels.find((x) => x.name === "Plain FM"));
+	// unedited: byte for byte
+	assert.deepEqual(encode(d).bytes, img.bytes);
+	// the stored bytes: the header (no flags, no identity), the block, a repeater, the tag (no parameter block)
+	const e = area(img);
+	const sys = decodeSystemRecord(getValue(e, MODE_KEY.system + s.number - 1));
+	assert.deepEqual([sys.type, sys.flags, sys.idLen, sys.ownId], [6, 0, 0, 1234]);
+	assert.equal(hexOf(sys.block), "010F0007022D");
+	const rpt = [...Array(3).keys()].map((i) => getValue(e, MODE_KEY.entry + i)).find((v) => v && v[3] === 1 && v[4] === 1);
+	assert.equal(hexOf(rpt), `${(s.number - 1).toString(16).padStart(2, "0").toUpperCase()}0002010100C0B6E11A00022E1B03`);
+	const tag = decodeTag(getValue(e, MODE_KEY.tag + cap.number - 1));
+	assert.deepEqual([tag.kind, tag.system, tag.flags & 0x0F, tag.params.length], [6, s.number - 1, 0x04, 0]);
+	assert.equal(identityKey(s2), null, "no identity: never matched to another system");
+});
+
+test("Capacity Plus validation: repeater numbers, sites, duplicates, the home site, the limit, transmit, the own ID", () => {
+	const { m, s, cap } = capSample();
+	const codes = () => validate(m).filter((x) => x.item === s || x.item === cap).map((x) => x.code);
+	assert.deepEqual(codes(), []);
+	s.entries[1].chan = 17;
+	assert.ok(codes().includes("capplus_rpt_range"));
+	s.entries[1].chan = 2;
+	assert.ok(codes().includes("capplus_rpt_twice"));
+	s.entries[1].chan = 1;
+	s.entries[0].group = 0;
+	assert.ok(codes().includes("capplus_site_range"));
+	s.fields.kind = KIND.capplus;
+	assert.ok(!codes().includes("capplus_site_range"), "Cap+: the site is ignored");
+	s.fields.kind = KIND.lcp;
+	s.entries[0].group = 1;
+	s.fields.homeSite = 1;
+	assert.ok(codes().includes("capplus_home_site"), "site 1 has only a data revert repeater");
+	s.fields.homeSite = 2;
+	for (let i = 0; i < CP_CHANS; i++) s.entries.push({ cls: 0, group: 3, control: false, flags: 0, chan: 50 + i, rxHz: 453000000 + i, txHz: 0, cc: 1 });
+	assert.ok(codes().includes("too_many"));
+	s.entries.splice(3);
+	cap.tagTx = true;
+	assert.ok(codes().includes("capplus_rx_only"));
+	cap.tagTx = false;
+	s.ownId = 70000;
+	assert.ok(codes().includes("range"));
+	s.ownId = 0;
+	s.entries = s.entries.filter((e) => !e.control);
+	assert.ok(codes().includes("capplus_no_rpt"), "no trunked repeater: the system can't be used");
+	assert.equal(capplusKind.defaultTx, false);
+	assert.equal(capplusSystem.noTx(s.fields), true);
+});
+
+// A codeplug with a Connect Plus system: two sites, a control channel repeater on each, and a channel on it
+function cnpSample() {
+	const m = empty();
+	const tg = newContact({ name: "TG 1216", id: 1216 });
+	m.contacts.push(tg);
+	const cnp = newChannel({ name: "CNP Ops", contact: tg });
+	m.channels.push(cnp);
+	const s = newSystem(m, 6, "Net 141");
+	Object.assign(s.fields, { kind: KIND.cnp, network: 141, homeSite: 9 });
+	s.ownId = 3100001;	// 24 bits fit Connect Plus
+	s.entries.push({ cls: 0, group: 9, control: true, flags: 0, chan: 1, rxHz: 451000000, txHz: 0, cc: 1 });
+	s.entries.push({ cls: 0, group: 9, control: false, flags: 0, chan: 15, rxHz: 451025000, txHz: 0, cc: 1 });
+	s.entries.push({ cls: 0, group: 70, control: true, flags: 0, chan: 1, rxHz: 452000000, txHz: 0, cc: 2 });
+	m.systems.push(s);
+	numberAll(m);
+	setKind(m, cnp, 6);
+	cnp.system = s;
+	syncModes(m);
+	return { m, s, cnp };
+}
+
+test("Connect Plus: kind 2 with its Network ID round-trips; the control flag per repeater; validation", () => {
+	const { m, s, cnp } = cnpSample();
+	const codes = () => validate(m).filter((x) => x.item === s || x.item === cnp).map((x) => x.code);
+	assert.deepEqual(codes(), []);
+	assert.equal(cnp.rxHz, 451000000, "the record holds the first control channel repeater");
+	const img = encode(m);
+	const d = decode(img);
+	const s2 = d.systems.find((x) => x.type === 6);
+	assert.deepEqual(s2.fields, s.fields);
+	assert.equal(s2.ownId, 3100001);
+	assert.deepEqual(s2.entries.map((e) => [e.group, e.control, e.chan]), [[9, true, 1], [9, false, 15], [70, true, 1]]);
+	assert.equal(hexOf(decodeSystemRecord(getValue(area(img), MODE_KEY.system + s.number - 1)).block), "020B000009008D00");
+	assert.equal(capplusSystem.identity(s.fields), "Connect Plus · NET 141");
+	assert.deepEqual(encode(d).bytes, img.bytes);
+	// The fields Connect Plus doesn't use are hidden; the Network ID shows only for it
+	const f = Object.fromEntries(capplusSystem.fields().map((x) => [x.key, x]));
+	assert.equal(f.network.show(s.fields), true);
+	assert.equal(f.allCall.show(s.fields), false);
+	assert.equal(f.monitor.show(s.fields), true);
+	assert.equal(f.network.show({ ...s.fields, kind: KIND.lcp }), false);
+	assert.equal(f.homeSite.max(s.fields), 254);
+	// LCN range, an LCN twice on one site, a site without a control channel repeater, the 24-bit own ID
+	s.entries[1].chan = 16;
+	assert.ok(codes().includes("cnp_lcn_range"));
+	s.entries[1].chan = 1;
+	assert.ok(codes().includes("cnp_lcn_twice"));
+	s.entries[1].chan = 15;
+	s.entries[2].control = false;
+	assert.ok(codes().includes("cnp_no_control"));
+	s.entries[2].control = true;
+	s.entries[2].group = 255;
+	assert.ok(codes().includes("capplus_site_range"));
+	s.entries[2].group = 70;
+	s.ownId = 0x1000000;
+	assert.ok(codes().includes("range"));
+	s.ownId = 0;
+	s.fields.kind = 3;
+	assert.ok(codes().includes("capplus_kind"));
 });
 
 test("an area of a newer version is never written", () => {
@@ -701,6 +905,25 @@ test("Tier III: follow every talk group and learning the system are option bits 
 	const fields = t3System.fields().map((f) => [f.key, f.section]);
 	assert.ok(fields.some(([k, sec]) => k === "followAll" && sec === "calls"));
 	assert.ok(fields.some(([k, sec]) => k === "learnSystem" && sec === "identity"));
+});
+
+test("Tier III: Capacity Max is option bit 0x2000 and its beacon interval octet 39 (0-10 s)", () => {
+	assert.equal(T3_OPTS.capacityMax, 0x2000);
+	const old = new Uint8Array(39);		// a block written before the beacon octet: none
+	assert.equal(t3System.decode(old).beaconS, 0);
+	const v = t3System.encode({ ...t3System.newFields(), capacityMax: true, beaconS: 7 }, old);
+	assert.equal(v.length, 40);
+	assert.equal(v[5] | (v[6] << 8), 0x2000 | 0x0020);
+	assert.equal(v[39], 7);
+	const d = t3System.decode(v);
+	assert.ok(d.capacityMax && d.beaconS === 7);
+	const big = t3System.encode({ ...d, beaconS: 99 }, v);
+	assert.equal(big[39], 10, "kept within 1-10 s");
+	big[39] = 11;
+	assert.equal(t3System.decode(big).beaconS, 0, "a stored value out of range reads as none");
+	const fields = t3System.fields().map((f) => [f.key, f.section]);
+	assert.ok(fields.some(([k, sec]) => k === "capacityMax" && sec === "identity"));
+	assert.ok(fields.some(([k, sec]) => k === "beaconS" && sec === "identity"));
 });
 
 // --- The recommended ham systems (docs/spec/ham-trunking.md) ---

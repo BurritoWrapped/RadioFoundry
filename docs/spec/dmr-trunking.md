@@ -22,6 +22,7 @@ it. The radio core runs the engine on a system from the codeplug (section 12) or
 | 10 | Not done yet |
 | 11 | On the radio |
 | 12 | In the codeplug |
+| 13 | MOTOTRBO Capacity Max |
 
 ## 1. Standards position
 
@@ -29,10 +30,13 @@ Everything here comes from ETSI TS 102 361-4 (the Tier III trunking protocol), T
 TS 102 361-2 (voice and generic services). Section and table numbers below are TS 102 361-4's unless marked -1 or -2.
 
 - Only the standard's PDUs and procedures, with the standard feature set ID (FID 0). A CSBK with another FID is
-  counted and ignored.
-- Only the standard's trunking protocol, no proprietary one: FID 0 PDUs with the standard's CRC and framing. A system
+  counted and ignored, except on a system flagged Capacity Max, whose few Motorola PDUs section 13 reads.
+- This engine speaks only the standard's trunking protocol: FID 0 PDUs with the standard's CRC and framing. A system
   that sends its control channel with another CRC or framing fails the standard CRC checks and is never confirmed as
-  a TSCC (section 9.2 checks this on recordings).
+  a TSCC (section 9.2 checks this on recordings). MOTOTRBO Capacity Plus and Linked Capacity Plus have their own
+  receive-only engine ([capacity-plus.md](capacity-plus.md)); the manufacturer FID this engine reports (6.1) is the
+  cue to use it. MOTOTRBO Capacity Max is a Tier III system with Motorola additions: this engine follows it, receive
+  only, with the system's Capacity Max option (section 13, [capacity-max.md](capacity-max.md)).
 - On a trunked system the radio transmits only the access side (section 7) and the calls it is granted.
 - Authentication only as section 7.10 gives it: with a key K, the radio answers a challenge and checks the TSCC's
   answer to its own; without one, a challenge is answered "not supported".
@@ -147,7 +151,7 @@ retune not yet taken and what was queued after it.
 **A bad CRC.** A CSBK or MBC block whose CRC fails the standard check (TS 102 361-1 B.3.12) is dropped and counted.
 With the channel's Accept invalid CRC (`channel_t.accept_bad_crc`, [open-firmware-cps.md](open-firmware-cps.md)
 7.3.3; the radio core sets `T3_OPT_ACCEPT_BAD_CRC`) it is taken when the same 12 octets failed among the last four
-failures (`core/fec/rx_seen.h`): a system whose control channel fails the check on every PDU repeats its PDUs, and one
+failures (`core/fec/rx_seen.h`; on a Capacity Max system the last eight of its slot, section 13): a system whose control channel fails the check on every PDU repeats its PDUs, and one
 damaged on the air rarely decodes the same twice. An MBC counts as failed when its header or its continuation failed.
 While the last PDU taken failed its check, the engine is listen-only (`t3_ms_t.unverified`, `may_send`): it doesn't
 register, answer, ask or send anything, and a call it follows is heard only. The next PDU that passes ends that.
@@ -814,7 +818,8 @@ the learned ring.
 `t3MsTest` drives the engine with built PDUs: hunting over silent and foreign candidates, the settle time, CRC and
 color code filters, every follow rule, every return, T_Nosig, short LCs, learning from Chan_Freq and CG_AP, late MBC
 continuations, monitor and emergency options, adjacent sites and the hunt order, Vote Now (stronger, within the
-margin, silent, priorities, `T3_OPT_NO_ROAM`), leaving a weak TSCC and the hunting threshold, stop.
+margin, silent, priorities, `T3_OPT_NO_ROAM`), leaving a weak TSCC and the hunting threshold, stop, and the
+sequences of [capacity-max.md](capacity-max.md) 10.6 with the Capacity Max option on and off.
 
 `t3AccessTest` runs the access side against a TSCC simulated frame by frame (CACH, AT bit, Aloha): registration and
 its answers, the retry spacing and count, denied and refused areas, the AT bit, Mask, Service Function and first-Aloha
@@ -1077,3 +1082,27 @@ system until the next load. Built with `CONFIG_DMR_TRUNK_SUPL`; a build without 
 | `radio_t3_usable(n)` | Whether system n is usable |
 
 The debug link's LOAD (section 11) stages system n with no channel's talkgroups, without starting it.
+
+## 13. MOTOTRBO Capacity Max
+
+A Capacity Max site is a Tier III TSCC with Motorola additions under FID 0x10 ([capacity-max.md](capacity-max.md)).
+The system's option `T3_OPT_CAPMAX` (codeplug option 0x2000, [dmr-trunking-codeplug.md](dmr-trunking-codeplug.md) 1)
+turns on the changes of capacity-max.md 9. With it off, the engine is the plain Tier III one.
+
+| Change | With the option | capacity-max.md |
+|---|---|---|
+| Receive only | `may_send` is false: no registration, no access, PTT refused. The radio core also sets `T3_OPT_LISTEN_ONLY` | 1 |
+| FID 0x10 Aloha (opcode 0x19) | an Aloha of the system: confirms, restarts T_Nosig, marks its slot as the TSCC's. Its PAR is read as A and B | 4.2 |
+| Another kind of system | FID 0x10 CSBKs never count toward `t3_ms_other_fid`; other manufacturers' FIDs still do | 2 |
+| Call announcements (opcodes 0x22, 0x21) | each entry with a channel and a talkgroup is a late-entry TV_GRANT with no source: a call the user left is not rejoined, and the 2 s re-grant hold applies. Other FID 0x10 opcodes change nothing | 4.5, 6.3 |
+| Accept invalid CRC | the failure memory is per slot and eight deep (`rx_seen_deep`) | 7 |
+| RAS hint | hunting with Accept invalid CRC off, a candidate sent our C_SYS_Parms twice while every CSBK there failed: `t3_ms_ras_hint` for `T3_OTHER_MS`; the screen suggests Accept Invalid CRC | 6.1, 7 |
+| Sleeping control channel | with a beacon interval (`cfg.beacon_s`, 1-10 s): T_Nosig is the larger of 5 s and the interval plus 1 s, the hunt dwell the larger of 700 ms and the interval plus 240 ms, and a weak level never makes the radio leave the TSCC | 6.5 |
+
+Unconditional, safe on any Tier III system: SLCO 14 and 15 are counted (`st.cm_slc`) and never move the radio. The
+engine never reads SLCO 15 as a Capacity Plus rest channel; only the Capacity Plus engine does, and it runs only on a
+Capacity Plus channel.
+
+Not done: BPTC reserved bit R(2) gating of the failure memory (the modem path to `t3_ms_rx` doesn't carry the reserved
+bits); labeling the followed carrier from SLCO 14 and 15. The radio never computes or checks a RAS key: a RAS site is
+heard only through Accept invalid CRC's repetition rule.

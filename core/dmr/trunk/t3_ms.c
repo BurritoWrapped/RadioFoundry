@@ -53,7 +53,32 @@ const char *t3_reg_name(t3_reg_t r)
 // is one the radio can only listen to
 static bool may_send(const t3_ms_t *ms)
 {
-	return CONFIG_DMR_TRUNK_TX && !(ms->cfg->opts & T3_OPT_LISTEN_ONLY) && !ms->unverified;
+	return CONFIG_DMR_TRUNK_TX && !(ms->cfg->opts & (T3_OPT_LISTEN_ONLY | T3_OPT_CAPMAX)) && !ms->unverified;
+}
+
+// Capacity Max (T3_OPT_CAPMAX): a sleeping control channel's beacon interval in ms, 0 when it transmits continuously
+// or the system is a plain Tier III one
+static uint32_t beacon_ms(const t3_ms_t *ms)
+{
+	uint8_t b = ms->cfg->beacon_s;
+	if (!(ms->cfg->opts & T3_OPT_CAPMAX) || b == 0) {
+		return 0;
+	}
+	return (uint32_t)(b > T3_BEACON_MAX_S ? T3_BEACON_MAX_S : b) * 1000u;
+}
+
+// T_Nosig and the hunt dwell (capacity-max.md 6.5): between two beacons the control channel is silent, so the radio
+// waits a beacon interval and a second before it hunts, and stays a beacon interval and the beacon on a candidate
+static uint32_t nosig_ms(const t3_ms_t *ms)
+{
+	uint32_t b = beacon_ms(ms);
+	return b + 1000u > T3_NOSIG_MS ? b + 1000u : T3_NOSIG_MS;
+}
+
+static uint32_t dwell_ms(const t3_ms_t *ms)
+{
+	uint32_t b = beacon_ms(ms);
+	return b != 0 && b + T3_BEACON_MS > T3_DWELL_MS ? b + T3_BEACON_MS : T3_DWELL_MS;
 }
 
 static uint32_t my_id(const t3_ms_t *ms)
@@ -104,6 +129,9 @@ static void tune(t3_ms_t *ms, uint32_t now, const t3_chan_t *c, uint8_t slot, bo
 	ms->lent_ms = 0;
 	ms->tx.count = 0;
 	ms->tx.udt = false;
+	ms->here_slc = 0;
+	ms->here_bad = 0;
+	ms->here_good = false;
 }
 
 static void send(t3_ms_t *ms, const uint8_t burst[T3_CSBK_BYTES], uint8_t slot, bool payload)
@@ -206,8 +234,7 @@ static bool hunt_candidate(const t3_ms_t *ms, uint8_t i, t3_chan_t *out)
 
 static void hunt_next(t3_ms_t *ms, uint32_t now)
 {
-	uint32_t dwell = T3_DWELL_MS;
-	ms->hunt_deadline = now + dwell;
+	ms->hunt_deadline = now + dwell_ms(ms);
 	if (ms->retry_tscc) {
 		// The channel just lost comes first: a fade more often than a move
 		ms->retry_tscc = false;
@@ -1740,6 +1767,7 @@ static void confirm(t3_ms_t *ms, uint32_t now, uint8_t slot, uint8_t cc, const t
 		ms->tscc.cc = cc;
 		ms->other_ms = 0;
 		ms->other_fid_ms = 0;
+		ms->ras_ms = 0;
 	}
 	if (ms->syscode != 0 && ms->syscode != a->syscode) {
 		// Another network: what was learned belongs to the old one. A site change of one network keeps it
@@ -2402,6 +2430,48 @@ static void udt_rx(t3_ms_t *ms, uint32_t now, uint8_t slot, uint8_t dt, const ui
 	}
 }
 
+// Capacity Max without Accept invalid CRC, hunting (capacity-max.md 6.1, 7): the candidate sent our C_SYS_Parms (a
+// short LC, checked by its CRC-8 and never keyed) T3_RAS_SLC_N times while every CSBK there failed its CRC. A site with
+// Restricted Access to System: the screen suggests Accept invalid CRC rather than "Searching" forever
+static void ras_check(t3_ms_t *ms, uint32_t now)
+{
+	if (ms->state == T3_HUNT && (ms->cfg->opts & T3_OPT_CAPMAX) && !(ms->cfg->opts & T3_OPT_ACCEPT_BAD_CRC) &&
+	    ms->here_slc >= T3_RAS_SLC_N && ms->here_bad != 0 && !ms->here_good) {
+		ms->ras_ms = now != 0 ? now : 1u;
+	}
+}
+
+// Capacity Max's FID 0x10 CSBKs (capacity-max.md 4.2, 4.5, 8). The Aloha, sent on slot 2 of the control channel's
+// repeater, is an Aloha of the system: it confirms, restarts T_Nosig and marks its slot as the TSCC's. Its PAR is
+// ignored: it says A only where the site's FID 0 Aloha says A and B. A call announcement names ongoing talkgroup calls:
+// each entry is a late-entry talkgroup voice grant (no source, not an emergency, not a broadcast), so the rules of a
+// late-entry grant apply (a call the user left, the re-grant hold). Other opcodes are Motorola's own: nothing changes
+static void on_capmax(t3_ms_t *ms, uint32_t now, uint8_t slot, uint8_t cc, const uint8_t d[T3_CSBK_BYTES])
+{
+	t3_csbk_t p;
+	memset(&p, 0, sizeof(p));
+	if (t3_cm_aloha_parse(d, &p.u.aloha)) {
+		p.lb = true;
+		p.op = T3_OP_C_ALOHA;
+		p.u.aloha.syscode |= T3_PAR_AB;
+		ms->st.cm_alohas++;
+		deliver(ms, now, slot, cc, &p, NULL);
+		return;
+	}
+	t3_cm_ann_t a;
+	if (!t3_cm_ann_parse(d, &a) || ms->state != T3_CAMPED || ms->vote.on) {
+		return;
+	}
+	ms->last_valid_ms = now;
+	for (uint8_t i = 0; i < a.n && ms->state == T3_CAMPED; i++) {
+		p.lb = true;
+		p.op = T3_OP_TV_GRANT;
+		p.u.grant = (t3_grant_t){ .lpcn = a.e[i].lpcn, .slot = a.e[i].slot, .late_entry = true, .dst = a.e[i].tg };
+		ms->st.cm_anns++;
+		on_grant(ms, now, &p, NULL);
+	}
+}
+
 void t3_ms_rx(t3_ms_t *ms, uint32_t now, uint8_t slot, uint8_t dt, uint8_t cc, const uint8_t d[T3_CSBK_BYTES])
 {
 	// Killed (6.4.10): nothing heard, nothing answered
@@ -2456,7 +2526,19 @@ void t3_ms_rx(t3_ms_t *ms, uint32_t now, uint8_t slot, uint8_t dt, uint8_t cc, c
 	}
 	// A continuation carries the whole MBC's CRC, with no mask
 	bool good = t3_crc_ok(d, dt == T3_DT_CSBK ? T3_CRC_MASK_CSBK : cont ? 0 : T3_CRC_MASK_MBC_HDR);
-	if (!good && !((ms->cfg->opts & T3_OPT_ACCEPT_BAD_CRC) && rx_seen(&ms->seen, d, T3_CSBK_BYTES))) {
+	if (dt == T3_DT_CSBK) {
+		if (good) {
+			ms->here_good = true;
+		} else if (ms->here_bad < 0xFFu) {
+			ms->here_bad++;
+			ras_check(ms, now);
+		}
+	}
+	// Capacity Max: per slot and deeper. A RAS control channel fails every burst on both slots, and a shared memory of
+	// four misses most repeats (capacity-max.md 7, "The window")
+	bool capmax = (ms->cfg->opts & T3_OPT_CAPMAX) != 0;
+	if (!good && !((ms->cfg->opts & T3_OPT_ACCEPT_BAD_CRC) &&
+		       (capmax ? rx_seen_deep(&ms->seen_slot[si], d, T3_CSBK_BYTES) : rx_seen(&ms->seen, d, T3_CSBK_BYTES)))) {
 		ms->st.crc_bad++;
 		return;
 	}
@@ -2479,6 +2561,11 @@ void t3_ms_rx(t3_ms_t *ms, uint32_t now, uint8_t slot, uint8_t dt, uint8_t cc, c
 		// Any CSBK taken on the call's slot keeps it alive, one with another FID included
 		ms->last_act_ms = now;
 	}
+	if (capmax && p.fid == T3_FID_MOTOROLA && dt == T3_DT_CSBK) {
+		// Capacity Max sends FID 0x10 continuously on slot 2: never a system of another kind (capacity-max.md 2)
+		on_capmax(ms, now, slot, cc, d);
+		return;
+	}
 	if (p.fid != 0 && good && dt == T3_DT_CSBK) {
 		heard_fid(ms, now, p.fid);	// taken by CRC only: one repeated with a failed CRC names nothing
 	}
@@ -2500,6 +2587,16 @@ void t3_ms_rx(t3_ms_t *ms, uint32_t now, uint8_t slot, uint8_t dt, uint8_t cc, c
 void t3_ms_slc(t3_ms_t *ms, uint32_t now, uint32_t slc)
 {
 	t3_sysparms_t sp;
+	uint8_t slco = (uint8_t)((slc >> 24) & 0xFu);
+	if (slco == T3_SLCO_CM_TG || slco == T3_SLCO_CM_CHAN) {
+		// Capacity Max's activity short LCs (capacity-max.md 4.7). SLCO 15 is also Capacity Plus's rest channel LC; on a
+		// Tier III carrier it never is, and nothing here moves the radio on it. Counted only: the engine follows calls
+		// by their grants and bursts
+		if (ms->state != T3_OFF) {
+			ms->st.cm_slc++;
+		}
+		return;
+	}
 	if (ms->state == T3_OFF || ms->state == T3_FOLLOW || !since(now, ms->tuned_ms, T3_SETTLE_MS) ||
 	    !t3_sysparms_parse(slc, &sp)) {
 		return;
@@ -2540,6 +2637,10 @@ void t3_ms_slc(t3_ms_t *ms, uint32_t now, uint32_t slc)
 		return;
 	}
 	ms->slc_foreign = 0;
+	if (ms->state == T3_HUNT && ms->here_slc < 0xFFu) {
+		ms->here_slc++;
+		ras_check(ms, now);
+	}
 	if (ms->state == T3_CAMPED && !ms->vote.on) {
 		ms->slc_here = true;
 		ms->lent_ms = 0;	// the control channel is back
@@ -2661,7 +2762,7 @@ bool t3_ms_poll(t3_ms_t *ms, uint32_t now, t3_act_t *act)
 		}
 		ms->asleep = sleep;
 		ms->ps_tick_ms = now;
-		if (since(now, ms->last_valid_ms, T3_NOSIG_MS)) {
+		if (since(now, ms->last_valid_ms, nosig_ms(ms))) {
 			enter_hunt(ms, now, true);
 			break;
 		}
@@ -2669,8 +2770,10 @@ bool t3_ms_poll(t3_ms_t *ms, uint32_t now, t3_act_t *act)
 			ms->weak_hold_until = 0;	// over: left set, it would read as ahead again 2^31 ms on
 		}
 		bool held = ms->weak_hold_until != 0;
-		if (!(ms->cfg->opts & T3_OPT_NO_ROAM) && weak(ms, ms->level_dbm) && ms->ax.state == T3_AX_IDLE &&
-		    hunt_count(ms) > 1 && !held) {
+		// A sleeping control channel (beacon_ms) is silent between its beacons: its level then says nothing of the
+		// site, so the radio doesn't leave it as weak (capacity-max.md 6.5 leaves this open; the conservative choice)
+		if (!(ms->cfg->opts & T3_OPT_NO_ROAM) && beacon_ms(ms) == 0 && weak(ms, ms->level_dbm) &&
+		    ms->ax.state == T3_AX_IDLE && hunt_count(ms) > 1 && !held) {
 			// Below the threshold (6.3.3.1 a) for T3_WEAK_MS, with somewhere else to look: hunt, and take only a
 			// stronger TSCC for one pass
 			if (ms->weak_since == 0) {
@@ -3071,6 +3174,11 @@ bool t3_ms_other_fid(const t3_ms_t *ms, uint32_t now, uint8_t *fid)
 	}
 	*fid = ms->other_fid;
 	return true;
+}
+
+bool t3_ms_ras_hint(const t3_ms_t *ms, uint32_t now)
+{
+	return ms->state == T3_HUNT && ms->ras_ms != 0 && !since(now, ms->ras_ms, T3_OTHER_MS);
 }
 
 bool t3_ms_other(const t3_ms_t *ms, uint32_t now, uint16_t *code)

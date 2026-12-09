@@ -106,7 +106,9 @@ ifeq ($(CONFIG_DMR),y)
 CORE_DIRS += core/dmr/call core/dmr/ambe core/dmr/fec
 endif
 # DMR Tier III trunking (the mobile station side): PDUs, system rules, channel plans, the engine
-ifeq ($(CONFIG_DMR_TRUNK),y)
+# The MOTOTRBO trunked engines (core/dmr/trunk/cp_* and cnp_*) share the directory: globbed with either, then each one's own files
+# dropped when its switch is off
+ifneq ($(filter y,$(CONFIG_DMR_TRUNK) $(CONFIG_DMR_CAPPLUS)),)
 CORE_DIRS += core/dmr/trunk
 endif
 ifeq ($(CONFIG_HOSTLINK),y)
@@ -171,6 +173,12 @@ APP_DIRS := $(CORE_DIRS) $(PLATFORM_DIRS) $(BOARD_DIRS)
 # Sorted: the link order steers LTO's code, and $(wildcard)'s order depends on the make (gotchas 13.10)
 APP_SRC := $(foreach d,$(APP_DIRS),$(sort $(wildcard $(d)/*.c)))
 APP_ASM := $(foreach d,$(APP_DIRS),$(sort $(wildcard $(d)/*.S)))
+ifneq ($(CONFIG_DMR_TRUNK),y)
+APP_SRC := $(filter-out core/dmr/trunk/t3_%.c,$(APP_SRC))
+endif
+ifneq ($(CONFIG_DMR_CAPPLUS),y)
+APP_SRC := $(filter-out core/dmr/trunk/cp_%.c core/dmr/trunk/cnp_%.c,$(APP_SRC))
+endif
 # The stub entry without the debug link: its listener uses the debug link's framing (dl_frame.c, no RTOS or board)
 ifeq ($(CONFIG_STUB_ENTRY)$(CONFIG_DEBUGLINK),yn)
 APP_SRC += core/debuglink/dl_frame.c

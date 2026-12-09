@@ -15,6 +15,9 @@
 #if CONFIG_DMR_TRUNK
 #include "dmr/trunk/t3_ms.h"	// the engine's states, for the trunked status words
 #endif
+#if CONFIG_DMR_CAPPLUS
+#include "dmr/trunk/trbo.h"	// the MOTOTRBO trunked engines' states and the other systems they tell apart
+#endif
 
 ui_layout_t ui_layout;
 static const font_t *font_largest;	// the large text setting's font (large_font)
@@ -1233,6 +1236,9 @@ static void draw_talk(const radio_view_t *v, bool label_first)
 #if CONFIG_DMR_TRUNK
 static void draw_chips_t3(const radio_view_t *v);
 #endif
+#if CONFIG_DMR_CAPPLUS
+static void draw_chips_cp(const radio_view_t *v);
+#endif
 
 static void draw_chips(const radio_view_t *v, const ui_state_t *s)
 {
@@ -1246,6 +1252,12 @@ static void draw_chips(const radio_view_t *v, const ui_state_t *s)
 #if CONFIG_DMR_TRUNK
 	if (v->t3.sys != 0) {
 		draw_chips_t3(v);
+		return;
+	}
+#endif
+#if CONFIG_DMR_CAPPLUS
+	if (v->cp.sys != 0) {
+		draw_chips_cp(v);
 		return;
 	}
 #endif
@@ -1378,10 +1390,15 @@ static const char *hwopt_action(void)
 	return TR(HW_FIX_SETTINGS_PATH, "Settings>Advanced>Hardware");
 }
 
-#if CONFIG_P25_TRUNK || CONFIG_DMR_TRUNK
-// RADIO_TRUNK_WHY_* of a refused trunked PTT: the P25 follower's or the Tier III system's
+#if CONFIG_P25_TRUNK || CONFIG_DMR_TRUNK || CONFIG_DMR_CAPPLUS
+// RADIO_TRUNK_WHY_* of a refused trunked PTT: the P25 follower's or the Tier III system's. A MOTOTRBO trunked channel
+// (Capacity Plus, Connect Plus) is never transmitted on
 static uint8_t trunk_why(const radio_view_t *v)
 {
+#if CONFIG_DMR_CAPPLUS
+	if (v->cp.sys != 0)
+		return RADIO_TRUNK_WHY_RX_SYSTEM;
+#endif
 #if CONFIG_DMR_TRUNK
 	if (v->t3.on)
 		return v->t3.why;
@@ -1431,7 +1448,7 @@ const char *ui_deny_text(const radio_view_t *v, uint8_t why, char *buf, size_t l
 	case TXDENY_DATA_ENCRYPTED:
 		sb_str(&b, TR(DENY_WHY_DATA_ENCRYPTED, "Encrypted channels can't send text"));
 		break;
-#if CONFIG_P25_TRUNK || CONFIG_DMR_TRUNK
+#if CONFIG_P25_TRUNK || CONFIG_DMR_TRUNK || CONFIG_DMR_CAPPLUS
 	case TXDENY_TRUNK:
 		switch (trunk_why(v)) {
 		case RADIO_TRUNK_WHY_NO_CC: sb_str(&b, TR(DENY_WHY_P25T_NO_CC, "No control channel")); break;
@@ -1443,6 +1460,7 @@ const char *ui_deny_text(const radio_view_t *v, uint8_t why, char *buf, size_t l
 		case RADIO_TRUNK_WHY_OTHER_SYS: sb_str(&b, TR(DENY_WHY_TRUNK_OTHER_SYS, "Another system heard")); break;
 		case RADIO_TRUNK_WHY_OTHER_KIND: sb_str(&b, TR(DENY_WHY_TRUNK_OTHER_KIND, "Incompatible system")); break;
 		case RADIO_TRUNK_WHY_REG_REFUSED: sb_str(&b, TR(DENY_WHY_TRUNK_REG_REFUSED, "Registration refused")); break;
+		case RADIO_TRUNK_WHY_RX_SYSTEM: sb_str(&b, TR(DENY_WHY_TRBO_RX_ONLY, "This system is receive only")); break;
 #if CONFIG_DMR_TRUNK
 		case RADIO_TRUNK_WHY_UNMAPPED:
 			// The channel number the grant named, as the codeplug's System channels table needs it
@@ -1480,13 +1498,14 @@ static const char *deny_action(const radio_view_t *v)
 	case TXDENY_HWOPT: return hwopt_action();
 	case TXDENY_REFUSED: return TR(DENY_FIX_RELEASE_AND_RETRY, "Release PTT, try again");
 	case TXDENY_BENCH: return TR(DENY_FIX_END_BENCH_ON_PC, "End the bench on the PC");
-#if CONFIG_P25_TRUNK || CONFIG_DMR_TRUNK
+#if CONFIG_P25_TRUNK || CONFIG_DMR_TRUNK || CONFIG_DMR_CAPPLUS
 	case TXDENY_TRUNK:
 		if (trunk_why(v) == RADIO_TRUNK_WHY_OTHER_SYS || trunk_why(v) == RADIO_TRUNK_WHY_UNMAPPED)
 			return TR(DENY_FIX_CHECK_SYSTEM, "Check system settings");
 		if (trunk_why(v) == RADIO_TRUNK_WHY_REG_REFUSED)
 			return TR(DENY_FIX_ASK_TO_ADD_ID, "Ask to add your ID");	// the system doesn't know it
-		if (trunk_why(v) == RADIO_TRUNK_WHY_OTHER_KIND || trunk_why(v) == RADIO_TRUNK_WHY_BLOCKED)
+		if (trunk_why(v) == RADIO_TRUNK_WHY_OTHER_KIND || trunk_why(v) == RADIO_TRUNK_WHY_BLOCKED ||
+		    trunk_why(v) == RADIO_TRUNK_WHY_RX_SYSTEM)
 			return TR(DENY_FIX_PICK_ANOTHER_CHANNEL, "Pick another channel");	// no setting helps, nor a retry
 		return TR(DENY_FIX_RELEASE_AND_RETRY, "Release PTT, try again");
 #endif
@@ -1798,6 +1817,8 @@ static const char *t3_state_word(const radio_view_t *v, bool *warn)
 		return TR(TRUNK_WHY_SYSTEM_NOT_SET_UP, "System not set up");
 	if (v->t3.fallback != 0)	// on the system's fallback channel, or looking for the system from it
 		return TR(TRUNK_STATE_FALLBACK, "Fallback");
+	if (v->t3.on && v->t3.state == T3_HUNT && v->t3.ras)	// Home's activity says what to do (draw_t3_ras)
+		return TR(TRUNK_STATE_RESTRICTED, "Restricted access");
 	if (v->t3.on && v->t3.state == T3_HUNT && (v->t3.other != 0 || v->t3.other_fid != 0))
 		return TR(TRUNK_STATE_OTHER_SYSTEM, "Other system");	// Home's activity says which (draw_t3_other)
 	if (v->t3.on && v->t3.refused)	// hunting for another TSCC, or registering again where it was refused
@@ -1851,6 +1872,68 @@ static void draw_chips_t3(const radio_view_t *v)
 }
 #endif
 
+#if CONFIG_DMR_CAPPLUS
+// What the radio is doing on a MOTOTRBO trunked channel's system (capacity-plus.md 4, connect-plus.md 4): hunting, on
+// the Rest Channel or the control channel, or following a call (its talkgroup, or who calls); *warn: something the
+// user should see
+static const char *cp_state_word(const radio_view_t *v, char *buf, size_t len, bool *warn)
+{
+	*warn = true;
+	if (v->cp.unavail)
+		return TR(TRUNK_WHY_SYSTEM_NOT_SET_UP, "System not set up");
+	if (!v->cp.on || v->cp.state == TRBO_HUNT) {
+		if (v->cp.other != TRBO_OTHER_NONE)
+			return TR(TRUNK_STATE_OTHER_SYSTEM, "Other system");	// Home's activity says which (draw_cp_note)
+		if (v->cp.no_system)
+			return TR(CAPPLUS_STATE_NO_SYSTEM, "No system");
+		return TR(TRUNK_STATE_SEARCHING, "Searching");
+	}
+	*warn = false;
+	if (v->cp.state != TRBO_FOLLOW)
+		return v->cp.kind == RADIO_CP_KIND_CNP ? TR(HOME_STATE_P25T_CONTROL, "Control channel")
+						       : TR(CAPPLUS_STATE_REST_CHANNEL, "Rest Channel");
+	sbuf_t b;
+	sb_init(&b, buf, len);
+	if (v->cp.call_group) {
+		sb_str(&b, "TG ");
+		sb_u32(&b, v->cp.call_dst, 1);
+	} else if (v->cp.call_src != 0) {
+		sb_str(&b, TR(CAPPLUS_CHIP_CALLER, "From "));	// a private call: who calls
+		sb_u32(&b, v->cp.call_src, 1);
+	} else {
+		sb_str(&b, TR(ACT_ROW_PRIVATE_CALL, "Private call"));
+	}
+	return buf;
+}
+
+// Chips on a MOTOTRBO trunked channel: the system's name and what the radio does on it. No power, slot or color code:
+// the radio never transmits, and the slot and color code are the system's
+static void draw_chips_cp(const radio_view_t *v)
+{
+	const ui_layout_t *L = &ui_layout;
+	const font_t *f = L->small;
+	static char name[CODEPLUG_NAME_LEN + 1];
+	static uint8_t named;		// the system name holds (n + 1; 0 none): read once, not every frame
+	if (named != v->cp.sys) {
+		named = v->cp.sys;
+		if (!ui_svc_cp_name((uint8_t)(v->cp.sys - 1u), name) || name[0] == '\0')
+			str_copy(name, sizeof name, TR(TRUNK_WORD_SYSTEM, "System"));
+	}
+	bool warn;
+	char word[24];
+	const char *st = cp_state_word(v, word, sizeof word, &warn);
+	int room = gfx_width() - gfx_text_width(f, st) - f->w;
+	char fit[CODEPLUG_NAME_LEN + 4];
+	int x = 0;
+	if (room > 0) {
+		gfx_text_fit(f, name, room, fit, sizeof fit);
+		x = gfx_text(f, x, L->chips_y, fit, ui_col.fg) + f->w;
+	}
+	gfx_text_fit(f, st, gfx_width() - x, fit, sizeof fit);
+	gfx_text(f, x, L->chips_y, fit, warn ? ui_col.warn : ui_col.fg);
+}
+#endif
+
 // Chips: timeslot, color code, repeater / direct, roaming, power, hear all
 static void draw_chips_dmr(const radio_view_t *v, const ui_state_t *s)
 {
@@ -1900,6 +1983,25 @@ static void draw_chips_dmr(const radio_view_t *v, const ui_state_t *s)
 }
 
 #if CONFIG_DMR_TRUNK
+// Activity on Home while the radio searches a Capacity Max system it hears, whose control messages all fail their
+// checksum (restricted access, capacity-max.md 7): the channel's Accept Invalid CRC is the cure
+static void draw_t3_ras(int y)
+{
+	const font_t *sm = ui_layout.small;
+	int w = gfx_width();
+	char fit[48];
+	const char *fix = TR(TRUNK_FIX_ACCEPT_BAD_CRC, "Turn on Accept Invalid CRC");
+	if (ui_layout.activity_h >= 2 * sm->h) {
+		gfx_text_fit(sm, TR(TRUNK_WHY_RESTRICTED, "Control messages fail checks"), w, fit, sizeof fit);
+		gfx_text(sm, 0, y, fit, ui_col.warn);
+		gfx_text_fit(sm, fix, w, fit, sizeof fit);
+		gfx_text(sm, 0, y + sm->h, fit, ui_col.fg);
+	} else {
+		gfx_text_fit(sm, fix, w, fit, sizeof fit);
+		gfx_text(sm, 0, y + (ui_layout.activity_h - sm->h) / 2, fit, ui_col.warn);
+	}
+}
+
 // Activity on Home while the radio searches a trunked system and hears only another one: what it heard, to compare
 // with the system's settings (dmr-trunking.md 12.4): "Heard: Huge, net 0" / "site 83" (and the category when the
 // site takes one only), or the first line alone where there is room for one. A system of another kind (no C_SYScode):
@@ -1950,6 +2052,45 @@ static void draw_t3_other(const radio_view_t *v, int y)
 	// One line: the model and network, what a wrong setting usually is
 	gfx_text_fit(sm, a, w, fit, sizeof fit);
 	gfx_text(sm, 0, y + (ui_layout.activity_h - sm->h) / 2, fit, ui_col.warn);
+}
+#endif
+
+#if CONFIG_DMR_CAPPLUS
+// Activity on Home on a MOTOTRBO trunked channel when something in the codeplug looks wrong (capacity-plus.md 2, 4.6,
+// connect-plus.md 2, 4.1, 4.2): a system of another kind or network heard while hunting, or a repeater the system
+// named that isn't programmed. Two lines where they fit: what was heard, then what to do. False: nothing to say
+static bool draw_cp_note(const radio_view_t *v, int y)
+{
+	const font_t *sm = ui_layout.small;
+	int w = gfx_width();
+	char a[40], fit[48];
+	sbuf_t b;
+	sb_init(&b, a, sizeof a);
+	if (v->cp.other == TRBO_OTHER_TIER3)
+		sb_str(&b, TR(CAPPLUS_OTHER_TIER3, "Heard a Tier III system"));
+	else if (v->cp.other == TRBO_OTHER_CONNECT_PLUS)
+		sb_str(&b, TR(CAPPLUS_OTHER_CONNECT_PLUS, "Heard a Connect Plus system"));
+	else if (v->cp.other == TRBO_OTHER_CAPMAX)
+		sb_str(&b, TR(CAPPLUS_OTHER_CAPMAX, "Heard a Capacity Max system"));
+	else if (v->cp.other == TRBO_OTHER_CAPPLUS)
+		sb_str(&b, TR(CAPPLUS_OTHER_CAPPLUS, "Heard a Capacity Plus system"));
+	else if (v->cp.other == TRBO_OTHER_NETWORK) {
+		sb_str(&b, TR(CAPPLUS_OTHER_NETWORK, "Heard Connect Plus network "));	// the Network ID heard
+		sb_u32(&b, v->cp.other_net, 1);
+	} else if (v->cp.unmapped != 0) {
+		sb_str(&b, TR(CAPPLUS_UNMAPPED_RPT, "Missing repeater "));	// the number the codeplug needs
+		sb_u32(&b, v->cp.unmapped, 1);
+	} else
+		return false;
+	gfx_text_fit(sm, a, w, fit, sizeof fit);
+	if (ui_layout.activity_h >= 2 * sm->h) {
+		gfx_text(sm, 0, y, fit, ui_col.warn);
+		gfx_text_fit(sm, TR(DENY_FIX_CHECK_SYSTEM, "Check system settings"), w, fit, sizeof fit);
+		gfx_text(sm, 0, y + sm->h, fit, ui_col.fg);
+	} else {
+		gfx_text(sm, 0, y + (ui_layout.activity_h - sm->h) / 2, fit, ui_col.warn);
+	}
+	return true;
 }
 #endif
 
@@ -2328,10 +2469,18 @@ static void draw_activity(const radio_view_t *v, const ui_state_t *s)
 			break;
 		}
 #if CONFIG_DMR_TRUNK
+		if (v->t3.on && v->t3.state == T3_HUNT && v->t3.ras) {
+			draw_t3_ras(y);
+			break;
+		}
 		if (v->t3.on && v->t3.state == T3_HUNT && (v->t3.other != 0 || v->t3.other_fid != 0)) {
 			draw_t3_other(v, y);
 			break;
 		}
+#endif
+#if CONFIG_DMR_CAPPLUS
+		if (v->cp.on && draw_cp_note(v, y))
+			break;
 #endif
 #if CONFIG_DMR
 		if (v->ch.mode == RADIO_MODE_DMR && v->dmr.active) {

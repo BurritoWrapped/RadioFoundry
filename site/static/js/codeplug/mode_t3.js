@@ -7,7 +7,9 @@
 import { u8, u16, u32, s8, put16, put32, grow, hex, unhex } from "./modebytes.js";
 import { ID_MAX } from "./kv.js";
 
-export const T3_BLOCK = 39, T3_SITES = 8, T3_LCN = 4094, T3_CTRL = 4;
+export const T3_BLOCK = 40, T3_SITES = 8, T3_LCN = 4094, T3_CTRL = 4;
+// Capacity Max: the beacon interval of a control channel that sleeps between beacons, after the sites
+export const T3_BEACON = 39, T3_BEACON_MAX = 10;
 
 // The network model's NET and site bits: tiny, small, large, huge
 export const NET_BITS = [9, 7, 4, 2];
@@ -18,7 +20,7 @@ export const siteMax = (model) => 2 ** (12 - NET_BITS[model & 3]) - 1;
 export const OPTS = {
 	allCalls: 0x0002, emergencyAny: 0x0004, followAll: 0x0008, learnSystem: 0x0010, privateCalls: 0x0020,
 	registerTalkgroups: 0x0040, acceptAls: 0x0080, acceptKill: 0x0100, noRoaming: 0x0200, acceptStun: 0x0400,
-	ipGateway: 0x1000,
+	ipGateway: 0x1000, capacityMax: 0x2000,
 };
 const OPT_MASK = Object.values(OPTS).reduce((a, b) => a | b, 0);
 
@@ -26,7 +28,7 @@ export function newT3System() {
 	return {
 		model: 0, net: 0, category: "a", colorCode: 1, ...Object.fromEntries(Object.keys(OPTS).map((k) => [k, k === "privateCalls"])),
 		fallbackHold: 0, planBaseHz: 0, planFirstLcn: 0, planSep: 0, planTxLow: false, planNoLearn: false, planSplitHz: 0,
-		leaveDbm: 0, powerSave: 0, sites: [],
+		leaveDbm: 0, powerSave: 0, sites: [], beaconS: 0,
 	};
 }
 
@@ -37,6 +39,7 @@ function decodeBlock(v) {
 		fallbackHold: u8(v, 7), planBaseHz: u32(v, 8), planFirstLcn: u16(v, 12), planSep: u8(v, 14) & 7,
 		planTxLow: (u8(v, 15) & 1) !== 0, planNoLearn: (u8(v, 15) & 2) !== 0, planSplitHz: u32(v, 16), leaveDbm: s8(v, 20),
 		powerSave: u8(v, 21) <= 7 ? u8(v, 21) : 0, sites: [],
+		beaconS: v.length > T3_BEACON && u8(v, T3_BEACON) <= T3_BEACON_MAX ? u8(v, T3_BEACON) : 0,
 	};
 	for (const [k, bit] of Object.entries(OPTS)) s[k] = (opts & bit) !== 0;
 	for (let i = 0; i < Math.min(u8(v, 22), T3_SITES); i++) s.sites.push(u16(v, 23 + 2 * i));
@@ -62,6 +65,7 @@ function encodeBlock(s, prev) {
 	v[22] = sites.length;
 	v.fill(0, 23, 39);
 	sites.forEach((x, i) => put16(v, 23 + 2 * i, x));
+	v[T3_BEACON] = Math.min(Math.max(s.beaconS | 0, 0), T3_BEACON_MAX);
 	return v;
 }
 
@@ -82,10 +86,10 @@ export const validKey = (k) => /^[0-9A-Fa-f]{32}$/.test(String(k ?? "").replace(
 
 const range = (lo, hi) => ({ type: "int", min: lo, max: hi });
 // Each option's section in the system form, and its help (editor.t3.opt.<key>_help) where it has one
-const OPT_SECTION = { learnSystem: "identity", allCalls: "calls", emergencyAny: "calls", followAll: "calls", privateCalls: "calls",
+const OPT_SECTION = { capacityMax: "identity", learnSystem: "identity", allCalls: "calls", emergencyAny: "calls", followAll: "calls", privateCalls: "calls",
 	registerTalkgroups: "radio", ipGateway: "radio", acceptAls: "commands", acceptKill: "commands", acceptStun: "commands",
 	noRoaming: "roaming" };
-const OPT_HELP = new Set(["learnSystem", "allCalls", "followAll", "registerTalkgroups", "ipGateway", "acceptAls", "acceptKill",
+const OPT_HELP = new Set(["capacityMax", "learnSystem", "allCalls", "followAll", "registerTalkgroups", "ipGateway", "acceptAls", "acceptKill",
 	"acceptStun", "noRoaming"]);
 const optionFields = (section) => Object.keys(OPTS).filter((k) => OPT_SECTION[k] === section).map((k) =>
 	({ key: k, label: `editor.t3.opt.${k}`, type: "bool", section, help: OPT_HELP.has(k) ? `editor.t3.opt.${k}_help` : undefined }));
@@ -129,6 +133,7 @@ export const t3System = {
 		{ key: "category", label: "editor.t3.category", type: "select", options: () => [["a", "A"], ["b", "B"]], section: "identity", help: "editor.t3.category_help" },
 		{ key: "colorCode", label: "editor.t3.color_code", type: "select", options: () => [...Array(16).keys()].map((n) => [n, String(n)]), section: "identity", help: "editor.t3.color_code_help" },
 		...optionFields("identity"),
+		{ key: "beaconS", label: "editor.t3.beacon", help: "editor.t3.beacon_help", ...range(0, T3_BEACON_MAX), section: "identity" },
 		...optionFields("radio"),
 		{ key: "powerSave", label: "editor.t3.power_save", type: "select", options: () => [...Array(8).keys()].map((n) => [n, n ? `1:${2 ** n}` : "editor.general.off"]), section: "radio", help: "editor.t3.power_save_help" },
 		...optionFields("calls"),

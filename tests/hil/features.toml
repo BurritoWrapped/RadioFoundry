@@ -158,6 +158,15 @@ switch = "DMR_TRUNK_GW"
 spec = "docs/spec/dmr-trunking.md"
 source = ["core/dmr/trunk", "core/radio/radio_trunk.c", "core/radio/radio_trunk.h", "core/debuglink/debuglink_t3.c"]
 
+[feature.dmr_capplus]
+switch = "DMR_CAPPLUS"
+spec = "docs/spec/capacity-plus.md"
+source = ["core/dmr/trunk/cp_ms.c", "core/dmr/trunk/cp_ms.h", "core/dmr/trunk/cp_pdu.c", "core/dmr/trunk/cp_pdu.h",
+          "core/dmr/trunk/cnp_ms.c", "core/dmr/trunk/cnp_ms.h", "core/dmr/trunk/cnp_pdu.c", "core/dmr/trunk/cnp_pdu.h",
+          "core/dmr/trunk/trbo.h", "core/radio/radio_capplus.c", "core/radio/radio_capplus_cp.c",
+          "core/radio/radio_capplus.h", "core/debuglink/debuglink_view_capplus.c", "docs/spec/connect-plus.md",
+          "docs/spec/mototrbo-trunked-codeplug.md"]
+
 [feature.voice_capture]
 switch = "VOICE_CAPTURE"
 spec = "docs/spec/debuglink.md"

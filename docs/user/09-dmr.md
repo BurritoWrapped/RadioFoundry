@@ -469,6 +469,29 @@ the reasons for each are in [Recommended ham trunked systems](../spec/ham-trunki
   File** in the Codeplug Editor, change the radio ID, name and frequencies, and write the codeplug. The template holds
   the system, the BrandMeister talkgroups 91, 93, 3100 and 9 and one channel.
 
+### A Capacity Max system
+
+The radio can listen to a Motorola MOTOTRBO Capacity Max system. It follows the calls of your talkgroups, including
+calls that are already in progress when the radio gets to the site, and it never transmits on the system.
+
+1. On the **Systems** tab add a system of type DMR Tier III Trunking and tick **MOTOTRBO Capacity Max**. Enter the
+   network model, NET and color code of the site.
+2. Add the site's control channel with **Control** ticked. A site can move its control channel to one of up to four
+   repeaters, so add each of those with **Control** ticked.
+3. Add the site's other repeaters with their channel numbers and frequencies. The system names a call's channel only
+   by its number and never sends the frequency, so the radio can't follow a call to a channel that isn't in the list.
+   The radio keeps 16 channels for each system, control channels included.
+4. Make a channel for the system as for any trunked system, and set its **RX Group List** to the talkgroups you want
+   to hear.
+
+Some sites switch their control channel off between short beacons. For such a site, set **Beacon interval** to the
+system's interval (1 to 10 seconds), so that the radio waits for the next beacon instead of searching again.
+
+Many Capacity Max systems use Motorola's Restricted Access to System, so their control messages fail the standard
+checksum. When Home shows **Restricted access**, the radio hears the system but can't read it: turn on
+[Accept Invalid CRC](#accept-invalid-crc) for the channel. On such a system Home may show a call's talkgroup without
+the caller's ID.
+
 ### On the air
 
 Select the channel. Home shows the system's name and what the radio is doing there, in place of slot and color code:
@@ -476,6 +499,7 @@ Select the channel. Home shows the system's name and what the radio is doing the
 | Home shows | Meaning |
 |---|---|
 | Searching | Looking for the system's control channel |
+| Restricted access | A Capacity Max system is there, and its control messages fail the standard checksum. Home's next line says "Turn on Accept Invalid CRC": do that for the channel in the editor |
 | Other system | Looking for the system, and hearing only another one. The line below names what was heard ("Heard: Huge, net 0, site 83"): compare that with the system's network model and network number in the editor. "Incompatible system" means the channel carries another kind of trunking system, which this radio cannot join. No setting changes that |
 | Registering | Found; registering with the system |
 | Reg. refused | The system doesn't accept this radio, most often because your DMR ID isn't in its records. Ask the system's administrator to add it. The radio keeps asking. PTT says "Registration refused" |
@@ -517,12 +541,62 @@ stun**, **Accept a kill**).
 On a system without a key a stun is taken as sent, from any transmitter that sends one: leave **Accept a stun** off
 there.
 
+## MOTOTRBO trunked systems
+
+The radio can listen to three kinds of MOTOTRBO trunked system: Capacity Plus, Linked Capacity Plus and Connect Plus.
+It never transmits on them, so **PTT** is refused with "This system is receive only". The radio waits on one channel
+that tells radios where each call goes, follows each call to its repeater and slot, and returns when the call ends.
+On Capacity Plus and Linked Capacity Plus that channel is the Rest Channel, which moves between repeaters. On Connect
+Plus it is the site's control channel, which stays on one repeater.
+
+### Setting one up
+
+In the Codeplug Editor ([Programming](04-programming.md#digital-modes-and-systems)):
+
+1. On the **Systems** tab add a system of type MOTOTRBO trunked. Pick the **System type** (Capacity Plus, Linked
+   Capacity Plus or Connect Plus) and list every repeater under **Repeaters**, with its number, frequencies and color
+   code. On Linked Capacity Plus and Connect Plus, give each repeater its site too. The system never sends its
+   repeaters' frequencies, so the radio can follow calls only to the repeaters listed.
+2. On Connect Plus, enter each repeater's LCN (1 to 15) as its number, and tick **Trunked or control** on the
+   repeater that carries the site's control channel. Set **Network ID** to the network's ID, or leave it at 0 to accept
+   any network.
+3. Make a channel, set its **Mode** to MOTOTRBO trunked, pick the system and tick **RX Only**. Set **RX Group List**
+   to the talkgroups you want to hear, or turn on **Follow every call** on the system.
+4. Put the channel in a zone, with any other channels.
+
+A Connect Plus site carries a talkgroup's calls only while a radio registered at that site listens to the talkgroup.
+This radio doesn't register, so it hears a talkgroup at a site only when another radio there has asked for it.
+
+### On the air
+
+Select the channel. Home shows the system's name and what the radio is doing there, in place of slot and color code:
+
+| Home shows | Meaning |
+|---|---|
+| Searching | Looking for the Rest Channel or control channel on the system's repeaters |
+| No system | None of the system's repeaters can be heard. The radio keeps looking |
+| Other system | A repeater carries another kind of system, or another Connect Plus network. The line below names it ("Heard a Tier III system", "Heard Connect Plus network 12"). Check the system's repeaters and Network ID in the editor |
+| Rest Channel | On a Capacity Plus Rest Channel, waiting for a call |
+| Control channel | On a Connect Plus control channel, waiting for a call |
+| TG 3, From 1234, Private call | Following a call: its talkgroup, or who is calling you |
+| System not set up | The channel's system is missing from the codeplug |
+
+When the system sends a call to a repeater that isn't in the list, Home shows "Missing repeater N" for a few seconds.
+Add repeater N to the system with its frequencies to hear those calls.
+
+Digital monitor follows every call on the system while it is on. The radio doesn't use the system's fallback channel
+yet, so it keeps searching the repeaters until it finds the system again.
+
+If the radio stays on **Searching** or **No system** on a Capacity Plus system while its repeaters can be heard, or
+follows calls but plays nothing, the system may use Motorola's Restricted Access to System. Its messages fail the
+standard checksum, so turn on [Accept Invalid CRC](#accept-invalid-crc) for the channel.
+
 ## Accept invalid CRC
 
 Some systems send their control messages and call headers with a checksum (CRC) the standard doesn't accept. The radio
 drops those: a trunked channel stays on **Searching**, and calls on a DMR channel may not be heard. To listen to such
 a system, turn on **Accept Invalid CRC** for its channels in the Codeplug Editor's channel settings. It works on DMR,
-DMR trunked and P25 trunked channels, and is off on a new channel.
+DMR trunked, MOTOTRBO trunked and P25 trunked channels, and is off on a new channel.
 
 - The radio takes a message that fails its checksum only when the same message failed shortly before. These systems
   repeat their messages; a message damaged on the air rarely comes out the same twice.

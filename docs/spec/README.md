@@ -30,6 +30,9 @@ Past bugs, by subsystem: [gotchas.md](gotchas.md). Contributors read [docs/dev](
 | [dmr-emergency.md](dmr-emergency.md) | DMR emergency |
 | [dmr-roaming.md](dmr-roaming.md) | DMR repeater roaming |
 | [dmr-trunking.md](dmr-trunking.md) | DMR Tier III trunking, mobile station |
+| [capacity-plus.md](capacity-plus.md) | MOTOTRBO Capacity Plus and Linked Capacity Plus, receive only |
+| [connect-plus.md](connect-plus.md) | MOTOTRBO Connect Plus, receive only |
+| [capacity-max.md](capacity-max.md) | MOTOTRBO Capacity Max, as a Tier III system with differences |
 | [sfr.md](sfr.md) | Single frequency repeater |
 | [split-duplex.md](split-duplex.md) | Two radios as one duplex MMDVM modem |
 
@@ -71,6 +74,7 @@ Past bugs, by subsystem: [gotchas.md](gotchas.md). Contributors read [docs/dev](
 | [codeplug-settings.md](codeplug-settings.md) | The codeplug settings area: keyed settings the open-firmware layout has no field for (ARS server, IP gateway) |
 | [channel-modes.md](channel-modes.md) | Channel modes: how a channel, system, target or key of any digital mode is stored beside the open-firmware record |
 | [dmr-trunking-codeplug.md](dmr-trunking-codeplug.md) | DMR Tier III systems and trunked channels in the codeplug |
+| [mototrbo-trunked-codeplug.md](mototrbo-trunked-codeplug.md) | MOTOTRBO trunked systems (Capacity Plus, Linked Capacity Plus, Connect Plus) and channels in the codeplug |
 | [p25-codeplug.md](p25-codeplug.md) | P25 conventional and trunked channels and systems in the codeplug |
 | [ham-trunking.md](ham-trunking.md) | The recommended ham Tier III and P25 trunked systems, and their templates |
 | [nxdn-codeplug.md](nxdn-codeplug.md) | NXDN conventional channels in the codeplug |

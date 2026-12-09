@@ -176,6 +176,9 @@ SYS_NEEDS_KEY, SYS_TX = 0x01, 0x02
 TAG_TX, TAG_BASE_OWN, TAG_FALLBACK = 0x01, 0x02, 0x04
 KIND_DMR_TRUNK = SYSTYPE_DMR_TRUNK = 1
 T3_TAG_NO_FALLBACK = 0x10                   # a trunked channel's tag: never fall back
+KIND_DMR_CAPPLUS = SYSTYPE_DMR_CAPPLUS = 6   # MOTOTRBO trunked: Capacity Plus, Connect Plus (docs/spec/mototrbo-trunked-codeplug.md)
+CP_SYS_CAPPLUS, CP_SYS_LCP, CP_SYS_CNP = 0, 1, 2   # the system kind (the block's octet 0): Capacity Plus, LCP, Connect Plus
+CP_OPT_ALL_CALL, CP_OPT_PRIVATE, CP_OPT_MONITOR, CP_OPT_EMERGENCY, CP_OPT_BAD_CRC = 0x01, 0x02, 0x04, 0x08, 0x10
 T3_SYS_STUN = 0x0400                        # a Tier III system's option: accept a stun
 CHIP_SOC = 0xFF                     # CHIP_REG's chip number for the SoC's own registers
 CHIP_MEM = 0xFE                     # and for peek, poke and pins (CONFIG_DEBUG_MEM; debuglink.md 3.24)
@@ -240,7 +243,7 @@ VIEW_SECTIONS = ["core", "channel", "dmr", "dmr_call", "dmr_stats", "hotspot", "
                  "storage", "dmr_ext", "dmr_data_stats", "roam", "aprs", "aprs_set", "dmr_ip", "net", "snmp", "usrp",
                  "sfr", "tasks", "crash", "watchdog", "reset", "air", "net_svc", "net_link", "cps", "board", "audio", "t3",
                  "t3_svc", "t3_roam", "voice_cap", "t3_msg", "t3_ra", "p25", "p25_trunk", "nxdn", "power",
-                 "dmrip"]
+                 "dmrip", "capplus"]
 
 OP_CHANNEL_STEP, OP_ZONE_POS, OP_ZONE, OP_VFO, OP_VFO_SET, OP_VFO_STEP, OP_POWER, OP_SQUELCH, OP_BANDWIDTH, \
     OP_TONE, OP_MONITOR, OP_CLEAR_TEMP, OP_REPLY_CANCEL, OP_HOTSPOT_EXIT, OP_DMR_TARGET, OP_DMR_CONTACT, \
@@ -1161,6 +1164,31 @@ class DebugLink:
         """A Tier III system's channel (docs/spec/dmr-trunking-codeplug.md 2): a system entry, key CPKV_SYS_CHAN + any
         free number; the entries are read in key order"""
         return struct.pack("<BBBBHIIB", system, 0, 0xFF, 1 if ctrl else 0, lcn, rx_hz, tx_hz, cc)
+
+    @staticmethod
+    def cp_system_record(name, lcp=False, opts=0, loss_s=0, home_site=0, fb_hold_s=0, own_id=0, fb_chan=0, fb_name="",
+                         kind=None, network=0):
+        """A MOTOTRBO trunked system record (docs/spec/mototrbo-trunked-codeplug.md 1): no identity, never transmits.
+        kind CP_SYS_CAPPLUS, CP_SYS_LCP or CP_SYS_CNP (None: by lcp); a Connect Plus block holds the Network ID"""
+        kind = (CP_SYS_LCP if lcp else CP_SYS_CAPPLUS) if kind is None else kind
+        block = struct.pack("<BHBBB", kind, opts, loss_s, home_site, fb_hold_s)
+        if kind == CP_SYS_CNP:
+            block += struct.pack("<H", network & 0xFFF)
+        return DebugLink.system_record(SYSTYPE_DMR_CAPPLUS, name, block, flags=0, own_id=own_id, fb_chan=fb_chan,
+                                       fb_name=fb_name)
+
+    @staticmethod
+    def cp_rpt_record(system, rpt, rx_hz, tx_hz=0, cc=1, site=0, trunked=True):
+        """A MOTOTRBO trunked system's repeater (docs/spec/mototrbo-trunked-codeplug.md 2): a system entry, key
+        CPKV_SYS_CHAN + any free number; rpt the repeater number (Connect Plus: the LCN), site the LCP or Connect Plus
+        site (0 on Capacity Plus), trunked the flag (Connect Plus: a control channel repeater)"""
+        return struct.pack("<BBBBHIIB", system, 0, site, 1 if trunked else 0, rpt, rx_hz, tx_hz, cc & 0x0F)
+
+    @staticmethod
+    def cp_tag_record(system, name, base_own=False):
+        """A MOTOTRBO trunked channel's tag (docs/spec/mototrbo-trunked-codeplug.md 3): receive only. The channel record under
+        it is a DMR receive-only one, or any channel with base_own"""
+        return DebugLink.tag_record(KIND_DMR_CAPPLUS, system, name, TAG_BASE_OWN if base_own else 0)
 
     def t3(self, cmd):
         """start | stop | dereg | end"""

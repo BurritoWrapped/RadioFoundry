@@ -47,7 +47,7 @@ typedef struct {
 #define RADIO_P25_TRUNK_VOICE	3	// on a voice channel, following a call (or talking on the one granted to us)
 
 // Why PTT on a trunked channel, P25 or DMR Tier III, did not get a voice channel (TXDENY_TRUNK; the reason is in
-// radio_p25_view_t.twhy or radio_t3_brief_t.why)
+// radio_p25_view_t.twhy or radio_t3_brief_t.why; a Capacity Plus channel is always RADIO_TRUNK_WHY_RX_SYSTEM)
 enum {
 	RADIO_TRUNK_WHY_NONE,
 	RADIO_TRUNK_WHY_OFF,		// the transmit side is off (listen only, receive only, no unit ID or talk group)
@@ -61,6 +61,7 @@ enum {
 	RADIO_TRUNK_WHY_UNMAPPED,	// granted on a channel the codeplug doesn't list (Tier III: radio_t3_brief_t.unmapped)
 	RADIO_TRUNK_WHY_OTHER_KIND,	// no control channel held; a trunking system of another kind heard (Tier III: its FID)
 	RADIO_TRUNK_WHY_BLOCKED,	// P25: the system's WACN or system ID is blocked, never transmitted on
+	RADIO_TRUNK_WHY_RX_SYSTEM,	// a system the radio only receives (Capacity Plus): no request is ever made
 };
 
 // The radio view's part (radio_view_t.p25): the call heard now, or the last one

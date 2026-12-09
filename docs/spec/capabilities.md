@@ -57,6 +57,9 @@ areas and says nothing about menus, screens or keys: the UI is designed in `docs
 
 ## Not built
 
-- Trunking (Capacity Plus, Connect Plus, Tier III): not built.
+- Trunking: transmitting on Capacity Plus, Connect Plus or Capacity Max. Tier III is built
+  ([dmr-trunking.md](dmr-trunking.md)), Capacity Max receive only as a Tier III system with its option
+  ([capacity-max.md](capacity-max.md)), and Capacity Plus, Linked Capacity Plus and Connect Plus receive only
+  ([capacity-plus.md](capacity-plus.md), [connect-plus.md](connect-plus.md)).
 - Encryption beyond Basic Privacy and AES-256 voice (ARC4, AES on data, enhanced privacy).
 - DTMF decode and stored DTMF codes ([radio-features.md](radio-features.md)).

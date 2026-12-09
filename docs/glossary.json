@@ -655,18 +655,18 @@
     "Cap+"
    ],
    "category": "Vendor terms",
-   "scope": "dev",
+   "scope": "user",
    "definition": "A MOTOTRBO single-site trunking mode in which the radios share a pool of repeater channels.",
-   "link": "",
+   "link": "user/09-dmr.md",
    "preview": true
   },
   {
    "term": "Connect Plus",
    "aliases": [],
    "category": "Vendor terms",
-   "scope": "dev",
-   "definition": "A MOTOTRBO multi-site trunking system with a central controller.",
-   "link": "",
+   "scope": "user",
+   "definition": "A MOTOTRBO multi-site trunking system with a central controller. Each site has a control channel.",
+   "link": "user/09-dmr.md",
    "preview": true
   },
   {
@@ -675,9 +675,27 @@
     "LCP"
    ],
    "category": "Vendor terms",
-   "scope": "dev",
+   "scope": "user",
    "definition": "A MOTOTRBO system of several Capacity Plus sites joined by a network.",
    "link": "",
+   "preview": true
+  },
+  {
+   "term": "Control channel",
+   "aliases": [],
+   "category": "DMR",
+   "scope": "user",
+   "definition": "The repeater slot of a trunked site that tells radios where each call goes, on Tier III and Connect Plus. Radios wait there between calls.",
+   "link": "user/09-dmr.md",
+   "preview": true
+  },
+  {
+   "term": "Rest Channel",
+   "aliases": [],
+   "category": "Vendor terms",
+   "scope": "user",
+   "definition": "The repeater slot of a Capacity Plus system that tells radios where each call goes. Radios wait there between calls.",
+   "link": "user/09-dmr.md",
    "preview": true
   },
   {

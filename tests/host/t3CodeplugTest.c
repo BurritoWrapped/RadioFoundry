@@ -463,7 +463,7 @@ static void test_refused(void)
 	CHECK(codeplug_kv_set(SYS(RADIO_T3_SYSTEMS), v, sizeof v));
 	CHECK(!radio_t3_load(RADIO_T3_SYSTEMS, &s) && !radio_t3_usable(RADIO_T3_SYSTEMS));	// past the systems the radio runs
 	// More channels than the table holds: the first RADIO_T3_CHANS by entry, control channels to T3_CTRL_MAX
-	for (uint16_t i = 0; i < 12; i++) {
+	for (uint16_t i = 0; i < RADIO_T3_CHANS + 4u; i++) {
 		chan(ENTRY(0x20 + i), 0, true, (uint16_t)(10 + i), 461000000 + i, 462000000 + i);
 	}
 	CHECK(radio_t3_load(0, &s) && s.nchans == RADIO_T3_CHANS && s.cfg.nctrl == T3_CTRL_MAX);
@@ -521,9 +521,36 @@ static void test_debuglink(void)
 	CHECK(cpkv(9, ENTRY(0), 0, NULL, 0, out) == 1 && out[0] == DL_ST_BAD_ARG);
 }
 
+// A Capacity Max system (1: option 0x2000): receive only whatever its header says, and the beacon interval after the
+// sites (offset 39: 0-10 s, another value 0; absent in a shorter block, ignored without the option)
+static void test_capmax(void)
+{
+	radio_t3_setup_t s;
+	uint8_t v[SYS_LEN + 1];
+	fresh();
+	chan(ENTRY(0), 0, true, 1, 450012500, 455012500);
+	sys_rec(v, "CapMax", TX, T3_OPT_PRIVATE | 0x2000, 0, 0);
+	v[SYS_LEN] = 7;
+	CHECK(codeplug_kv_set(SYS(0), v, sizeof v));
+	CHECK(radio_t3_load(0, &s) && s.cfg.opts == (T3_OPT_PRIVATE | T3_OPT_CAPMAX | T3_OPT_LISTEN_ONLY) &&
+	      s.cfg.beacon_s == 7);
+	v[SYS_LEN] = 11;
+	CHECK(codeplug_kv_set(SYS(0), v, sizeof v));
+	CHECK(radio_t3_load(0, &s) && s.cfg.beacon_s == 0);
+	v[SYS_LEN] = 7;
+	CHECK(codeplug_kv_set(SYS(0), v, SYS_LEN));
+	CHECK(radio_t3_load(0, &s) && (s.cfg.opts & T3_OPT_CAPMAX) != 0 && s.cfg.beacon_s == 0);
+	sys_rec(v, "Plain", TX, T3_OPT_PRIVATE, 0, 0);
+	v[SYS_LEN] = 7;
+	CHECK(codeplug_kv_set(SYS(0), v, sizeof v));
+	CHECK(radio_t3_load(0, &s) && s.cfg.opts == T3_OPT_PRIVATE && s.cfg.beacon_s == 0);
+	CHECK(sim_flash_violations() == 0);
+}
+
 int main(void)
 {
 	test_load();
+	test_capmax();
 #if CONFIG_DMR_TRUNK_SUPL
 	test_supl();
 #endif

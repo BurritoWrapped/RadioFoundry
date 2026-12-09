@@ -93,6 +93,9 @@ static void cw_cancel(radio_sm_t *sm);
 #if CONFIG_POSITION
 #include "position/position.h"		// our position for DMR GPS Info and LRRP (docs/spec/position.md)
 #endif
+#if CONFIG_DMR_CAPPLUS
+#include "radio/radio_capplus.h"	// MOTOTRBO trunked (Capacity Plus, Connect Plus), receive only
+#endif
 
 static void ptt_release(radio_sm_t *sm, bool roger, uint32_t now_ms);
 
@@ -782,8 +785,8 @@ static void deny_led_start(radio_sm_t *sm)
 
 // A channel of a kind the radio doesn't run (docs/spec/channel-modes.md 6): tuned to its frequency but silent, never
 // scanned and never keyed, whatever its record says. A built kind's mode module took its channel when it was read
-// (channel_read), which gave it the mode's own: P25 or NXDN. A Tier III channel runs on its record's DMR (the
-// trunking engine follows its system)
+// (channel_read), which gave it the mode's own: P25 or NXDN. A Tier III or Capacity Plus channel runs on its record's
+// DMR (the trunking engine follows its system)
 static bool parked(const channel_t *ch)
 {
 	if (ch->kind == CODEPLUG_KIND_NONE) {
@@ -794,7 +797,8 @@ static bool parked(const channel_t *ch)
 	}
 	if (ch->kind == CODEPLUG_KIND_DMR_AES)
 		return ch->mode != RADIO_MODE_DMR;
-	return ch->kind != CODEPLUG_KIND_DMR_TRUNK && ch->mode != RADIO_MODE_P25 && ch->mode != RADIO_MODE_NXDN;
+	return ch->kind != CODEPLUG_KIND_DMR_TRUNK && ch->kind != CODEPLUG_KIND_DMR_CAPPLUS && ch->mode != RADIO_MODE_P25 &&
+	       ch->mode != RADIO_MODE_NXDN;
 }
 
 // Channel number from the codeplug as the radio runs it: the mode module of its kind takes it
@@ -1271,6 +1275,10 @@ static void set_zone(radio_sm_t *sm, uint16_t index, const zone_t *z)
 static bool t3_channel(radio_sm_t *sm, uint16_t number, const channel_t *ch);
 static void t3_off(radio_sm_t *sm);
 #endif
+#if CONFIG_DMR_CAPPLUS
+static bool cp_channel(radio_sm_t *sm, uint16_t number, const channel_t *ch);
+static void cp_off(radio_sm_t *sm);
+#endif
 
 // A channel's own settings into the view, temporary changes dropped (P7)
 static void load_channel(radio_sm_t *sm, const channel_t *ch)
@@ -1296,10 +1304,16 @@ static void load_channel(radio_sm_t *sm, const channel_t *ch)
 // A channel change
 static void set_channel(radio_sm_t *sm, uint16_t pos, const channel_t *ch)
 {
-#if CONFIG_DMR_TRUNK
+#if CONFIG_DMR_TRUNK || CONFIG_DMR_CAPPLUS
 	// A trunked channel starts its system; any other leaves it. Another channel of the system running keeps the
-	// engine where it is (a payload channel, another TSCC), not on the record's frequencies
-	bool kept = t3_channel(sm, sm->zone.channels[pos], ch);
+	// engine where it is (a payload channel, another TSCC or Rest Channel), not on the record's frequencies
+	bool kept = false;
+#if CONFIG_DMR_TRUNK
+	kept = t3_channel(sm, sm->zone.channels[pos], ch);
+#endif
+#if CONFIG_DMR_CAPPLUS
+	kept = cp_channel(sm, sm->zone.channels[pos], ch) || kept;
+#endif
 	uint32_t rx_hz = sm->view.ch.rx_hz, tx_hz = sm->view.ch.tx_hz;
 	uint8_t cc = sm->view.ch.color_code, ts = sm->view.ch.timeslot;
 #endif
@@ -1307,7 +1321,7 @@ static void set_channel(radio_sm_t *sm, uint16_t pos, const channel_t *ch)
 	sm->view.zone_pos = pos;
 	sm->view.channel_number = sm->zone.channels[pos];
 	load_channel(sm, ch);
-#if CONFIG_DMR_TRUNK
+#if CONFIG_DMR_TRUNK || CONFIG_DMR_CAPPLUS
 	if (kept) {
 		sm->view.ch.rx_hz = rx_hz;	// as t3_retune left them
 		sm->view.ch.tx_hz = tx_hz;
@@ -1316,6 +1330,8 @@ static void set_channel(radio_sm_t *sm, uint16_t pos, const channel_t *ch)
 		sm->view.ch.color_code = cc;
 		sm->view.ch.timeslot = ts;
 	}
+#endif
+#if CONFIG_DMR_TRUNK
 	if (sm->t3_tagged && radio_t3v.unavail) {
 		sm->view.ch.rx_only = true;	// a system that can't be used: the tag's transmit bit keys nothing on the
 						// record's frequencies
@@ -1375,6 +1391,9 @@ static void enter_vfo(radio_sm_t *sm, uint32_t now_ms)
 	}
 #if CONFIG_DMR_TRUNK
 	t3_off(sm);
+#endif
+#if CONFIG_DMR_CAPPLUS
+	cp_off(sm);
 #endif
 	sm->view.ch = sm->vfo_ch;
 	sm->view.vfo = true;
@@ -1649,6 +1668,9 @@ static uint8_t tx_check(const radio_sm_t *sm)
 	if (parked(ch)) {
 		return TXDENY_MODE;	// before receive only: the record underneath says so, the mode is the reason
 	}
+	if (ch->kind == CODEPLUG_KIND_DMR_CAPPLUS) {
+		return TXDENY_TRUNK;	// receive only, whatever its tag says (mototrbo-trunked-codeplug.md 3): the why says so
+	}
 #if CONFIG_DMR_AES
 	if (ch->kind == CODEPLUG_KIND_DMR_AES) {
 		uint8_t deny = radio_aes_tx_deny(ch);
@@ -1905,6 +1927,30 @@ static bool hear_all_on(const radio_sm_t *sm)
 	return sm->hear_all_latch;
 }
 
+#if CONFIG_DMR_CAPPLUS
+// A MOTOTRBO trunked system (docs/spec/capacity-plus.md 4, connect-plus.md 4): through its repeaters, both slots to the
+// RX tap (the engine reads the PDUs and short LCs of either), calls taken on the slot the engine listens to. On a
+// call's slot the engine chose the call, so it plays whatever its talkgroup, with its MOTOTRBO LCs. Nothing is sent
+static void cp_configure(const radio_sm_t *sm, dmr_call_config_t *cfg)
+{
+	radio_cp_drive_t d;
+	radio_cp_drive(&d);
+	if (d.own_id != 0) {
+		cfg->own_id = d.own_id;	// the system's ID: private calls to it are ours
+	}
+	cfg->ts = sm->view.ch.timeslot == 2 ? 2 : 1;	// the engine's, never a contact's or a temporary one
+	cfg->rmo = true;
+	cfg->both_slots = true;
+	cfg->listen.any_cc = cfg->listen.both_ts = false;
+	if (d.state == TRBO_FOLLOW) {
+		cfg->listen.hear_all = true;
+		cfg->talk_target.private_call = !d.call_group;
+		cfg->talk_target.id = d.call_group || d.call_src == 0 ? d.call_dst : d.call_src;
+	}
+	cfg->reply_window_s = cfg->reply_window_private_s = 0;
+}
+#endif
+
 static void dmr_configure(radio_sm_t *sm)
 {
 	const channel_t *ch = &sm->view.ch;
@@ -2021,6 +2067,11 @@ static void dmr_configure(radio_sm_t *sm)
 			}
 		}
 		cfg.reply_window_s = cfg.reply_window_private_s = 0;
+	}
+#endif
+#if CONFIG_DMR_CAPPLUS
+	if (radio_cp_on()) {
+		cp_configure(sm, &cfg);
 	}
 #endif
 	dmr_call_configure(&cfg);
@@ -3859,6 +3910,11 @@ static void t3_publish(radio_sm_t *sm)
 	v->csbk = m->st.csbk;
 	v->crc_bad = m->st.crc_bad;
 	v->crc_taken = m->st.crc_taken;
+	v->capmax = (t3s.cfg.opts & T3_OPT_CAPMAX) != 0;
+	v->beacon_s = t3s.cfg.beacon_s;
+	v->cm_alohas = m->st.cm_alohas;
+	v->cm_anns = m->st.cm_anns;
+	v->cm_slc = m->st.cm_slc;
 	v->grants = m->st.grants;
 	v->followed = m->st.followed;
 	v->unmapped = m->st.unmapped;
@@ -4120,6 +4176,7 @@ void radio_sm_t3_brief(radio_sm_t *sm)
 	b->other = x->other;
 	b->other_fid = x->other_fid;
 	b->refused = x->refused;
+	b->ras = x->ras;
 	b->alerting = t3m.ax.alerting;
 	b->unmapped = x->last_unmapped;
 	b->why = x->why;
@@ -4129,6 +4186,9 @@ void radio_sm_t3_brief(radio_sm_t *sm)
 static void t3_start(radio_sm_t *sm, uint32_t now_ms)
 {
 	t3_off(sm);
+#if CONFIG_DMR_CAPPLUS
+	cp_off(sm);	// never two systems at once
+#endif
 	t3s = *radio_t3_staged();
 	radio_t3_fix(&t3s);
 	sm->t3_monitor_set = (t3s.cfg.opts & T3_OPT_MONITOR) != 0;
@@ -4651,6 +4711,7 @@ static void t3_tick(radio_sm_t *sm, uint32_t now_ms)
 	uint8_t fid;
 	radio_t3v.other_fid = t3_ms_other_fid(&t3m, now_ms, &fid) ? fid : 0u;
 	radio_t3v.refused = t3_ms_reg_refused(&t3m);
+	radio_t3v.ras = t3_ms_ras_hint(&t3m, now_ms);
 	t3_publish(sm);
 }
 #endif
@@ -10424,6 +10485,101 @@ static void sfr_rpt_tick(radio_sm_t *sm, uint32_t now_ms)
 }
 #endif
 
+#if CONFIG_DMR_CAPPLUS
+// --- A MOTOTRBO trunked system (Capacity Plus or Connect Plus), receive only. radio_capplus.c runs the engine of its
+// kind and feeds it what the stack hears; this side starts and stops it with the channel, tunes where it says and shows
+// what it does ---
+
+static void cp_retune(radio_sm_t *sm, const trbo_chan_t *c, uint8_t slot, uint32_t now_ms)
+{
+	channel_t *ch = &sm->view.ch;
+	bool rf = ch->rx_hz != c->rx_hz || sm->board_mode != RADIO_MODE_DMR || !sm->dmr_running;
+	ch->rx_hz = c->rx_hz;
+	ch->tx_hz = c->tx_hz;		// shown only: tx_check refuses the channel
+	ch->mode = RADIO_MODE_DMR;
+	ch->dmo = false;
+	ch->color_code = c->cc & 0x0Fu;
+	ch->timeslot = radio_cp_ts(slot);
+	sm->temp_ts = 0;
+	radio_cp_tuned();
+	if (rf) {
+		tune(sm, now_ms);
+	} else {
+		dmr_reconfigure(sm);
+	}
+}
+
+static void cp_begin(radio_sm_t *sm, uint32_t now_ms)
+{
+	radio_cp_begin(now_ms, hear_all_on(sm));
+	changed(sm);
+}
+
+static void cp_off(radio_sm_t *sm)
+{
+	sm->cp_pending = false;
+	radio_cp_off();
+	memset(&sm->view.cp, 0, sizeof sm->view.cp);
+}
+
+// A channel selected (mototrbo-trunked-codeplug.md 3): one of the kind starts its system, or on the system running
+// takes the channel's talkgroups; an unavailable one runs nothing; any other leaves it. True: the system running kept
+// its engine and channel. noinline: the system's load would otherwise sit in set_channel's frame, under the Tier III
+// load on the same path (the startup task's stack check)
+static __attribute__((noinline)) bool cp_channel(radio_sm_t *sm, uint16_t number, const channel_t *ch)
+{
+	if (number == 0 || ch->kind != CODEPLUG_KIND_DMR_CAPPLUS) {
+		cp_off(sm);
+		return false;
+	}
+	if (radio_cp_same(ch)) {
+		return true;
+	}
+	sm->cp_pending = radio_cp_select(ch);	// started by cp_tick, which has the clock
+	return false;
+}
+
+// Each radio tick while a system is selected: the engine's actions, the stack on the Rest Channel's slot, the brief
+static void cp_tick(radio_sm_t *sm, uint32_t now_ms)
+{
+	if (sm->cp_pending) {
+		sm->cp_pending = false;
+		cp_begin(sm, now_ms);
+	}
+	if (radio_cp_on()) {
+		radio_cp_monitor(hear_all_on(sm));
+		trbo_act_t a;
+		while (radio_cp_poll(now_ms, &a)) {
+			if (a.type == TRBO_ACT_TUNE) {
+				cp_retune(sm, &a.chan, a.slot, now_ms);
+			}
+		}
+		// Camped, the Rest Channel may move to the other slot of the same repeater with no retune: the stack follows
+		radio_cp_drive_t d;
+		radio_cp_drive(&d);
+		if (d.state == TRBO_CAMPED && sm->dmr_running && sm->view.ch.timeslot != radio_cp_ts(d.on_slot)) {
+			sm->view.ch.timeslot = radio_cp_ts(d.on_slot);
+			dmr_reconfigure(sm);
+		}
+	}
+	radio_cp_brief_t b;
+	radio_cp_brief(now_ms, &b);
+	if (memcmp(&b, &sm->view.cp, sizeof b) != 0) {
+		sm->view.cp = b;
+		changed(sm);
+	}
+}
+
+// A key written while the channel is a Capacity Plus one whose system couldn't be used: select it again (as
+// t3_kv_retry, for the same reason)
+static void cp_kv_retry(radio_sm_t *sm)
+{
+	if (sm->view.cp.unavail && !sm->view.vfo && sm->have_channels) {
+		sm->reload_pending = true;
+	}
+}
+#endif
+
 #if CONFIG_DMR_TRUNK
 // A key written while the channel is a trunked one whose system couldn't be used: select it again. Systems are keys,
 // written apart from the channels; one that lands after the channel was selected (an editor writing the channel
@@ -10448,6 +10604,9 @@ void radio_sm_tick(radio_sm_t *sm, uint32_t now_ms)
 		kv_load(sm, now_ms);	// a key written (menu, debug link): its value only, without a codeplug reload
 #if CONFIG_DMR_TRUNK
 		t3_kv_retry(sm);
+#endif
+#if CONFIG_DMR_CAPPLUS
+		cp_kv_retry(sm);
 #endif
 	}
 #if CONFIG_FM_TX_TONES
@@ -10481,6 +10640,9 @@ void radio_sm_tick(radio_sm_t *sm, uint32_t now_ms)
 #endif
 #if CONFIG_DMR_TRUNK
 	t3_tick(sm, now_ms);
+#endif
+#if CONFIG_DMR_CAPPLUS
+	cp_tick(sm, now_ms);
 #endif
 #endif
 #if CONFIG_AIR

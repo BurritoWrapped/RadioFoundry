@@ -334,6 +334,37 @@ typedef struct {
 bool t3_sysparms_parse(uint32_t slc, t3_sysparms_t *out);
 uint32_t t3_sysparms_build(const t3_sysparms_t *in);
 
+// --- MOTOTRBO Capacity Max (docs/spec/capacity-max.md 4) ---
+// A Tier III system with Motorola's additions under FID 0x10: an Aloha in the C_ALOHA layout on slot 2 of the control
+// channel's repeater (4.2) and call announcements that name the talkgroup on each slot of one or two payload channels
+// (4.5). The engine reads them only on a system flagged Capacity Max (T3_OPT_CAPMAX); under FID 0 the same opcodes are
+// C_ALOHA, C_ACKU and P_ACKD
+
+#define T3_FID_MOTOROLA		0x10u
+#define T3_CM_OP_ANN_OSM	0x21	// call announcement, Open System Mode: one channel, 24-bit talkgroups
+#define T3_CM_OP_ANN_ADV	0x22	// call announcement, Advantage Mode: two channels, 10-bit talkgroups
+#define T3_CM_ANN_MAX		4	// entries in one announcement: two channels, two slots each
+#define T3_SLCO_CM_TG		0xE	// Capacity Max activity short LC: the talkgroup of a call on this carrier (4.7)
+#define T3_SLCO_CM_CHAN		0xF	// ... this carrier's LPCN and the call's slot. Capacity Plus sends SLCO 15 with
+					// another meaning; on a Tier III carrier it is never that (4.7)
+
+typedef struct {
+	uint16_t lpcn;
+	uint8_t slot;		// 1 or 2
+	uint32_t tg;
+} t3_cm_entry_t;
+
+typedef struct {
+	uint8_t n;
+	t3_cm_entry_t e[T3_CM_ANN_MAX];
+} t3_cm_ann_t;
+
+// The FID 0x10 Aloha (opcode 0x19, octets 0-9; the CRC is not checked here): false for another opcode or FID
+bool t3_cm_aloha_parse(const uint8_t pdu[T3_CSBK_BYTES], t3_aloha_t *out);
+// A call announcement (opcode 0x22 or 0x21 with FID 0x10): the entries that name a channel (LPCN not 0) and a talkgroup
+// (not 0), in PDU order. False for another opcode or FID
+bool t3_cm_ann_parse(const uint8_t pdu[T3_CSBK_BYTES], t3_cm_ann_t *out);
+
 // --- Unified Data Transport (6.5; TS 102 361-1 8.2.1.8, 8.2.2.5) ---
 // A header (data type: data header, CRC mask 0xCCCC) and 1-4 rate 1/2 blocks of 12 octets sent in consecutive slots.
 // The blocks hold the data, then pad octets, then a CRC-CCITT (unmasked) over all the octets before it

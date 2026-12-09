@@ -456,12 +456,148 @@ static void auth(void)
 	CHECK(r == 0xE9C81Eu, "response %06x with PSN", (unsigned)r);
 }
 
+// MOTOTRBO Capacity Max (docs/spec/capacity-max.md 10). Captured CSBKs come from sites with restricted access: their
+// CRC is keyed, so each fails the standard check, and octets 0-9 with the standard CRC pass it ("constructed")
+static const struct {
+	const char *id, *pdu, *captured, *standard;
+} cm_csbk[] = {
+	{ "A1", "99000900F6408F000000", "077F", "521C" }, { "A2", "99100900F6408D000000", "1114", "EC8A" },
+	{ "A3", "A8003204364 08FC00001", "821E", "4991" }, { "A4", "A800320456408FC00005", "2286", "560D" },
+	{ "A5", "A800320496408FC0000C", "5B63", "7914" }, { "A6", "A8003204B6408FC0000E", "FA3E", "6C5E" },
+	{ "A7", "B1000098 00007D000159", "0588", "F081" }, { "A8", "B100009000007D9936A9", "8D6C", "F699" },
+	{ "A9", "B300009898CA7D000123", "F9F2", "4726" }, { "A10", "B30000F80001230F472E", "44AC", "650A" },
+	{ "A11", "A21000900 07D00000000", "303F", "AA69" }, { "A12", "A2100091F40000000000", "C13B", "B9E9" },
+	{ "A13", "A21000A0007D00000000", "ACF5", "F3E4" }, { "B1", "B10029385 85CC4298379", "9AC1", "B749" },
+	{ "E1", "B10000F800007F002A89", "D0BA", "BF92" }, { "F1", "99000900F6840700 0000", "00C8", "B059" },
+	{ "F2", "99100900F68405000000", "16A3", "0ECF" }, { "F3", "A800342096840 7C00026", "C117", "3182" },
+	{ "F4", "A21000E0002400000000", "FEA9", "9346" }, { "D1", "99100900F68C3D000000", "2BF1", "A5C8" },
+	{ "A14", "AE00000100007DFFFECA", "D175", "FAAE" }, { "A15", "AE000000FFFED4FFFECA", "566B", "FF8F" },
+	{ "E2", "AE00000100007FFFFECA", "C344", "17C6" },
+};
+
+// Hex with spaces allowed (the spec's tables group octets)
+static void cm_hex(const char *s, uint8_t *out, size_t n)
+{
+	char h[64];
+	size_t k = 0;
+	for (; *s != '\0' && k + 1 < sizeof h; s++) {
+		if (*s != ' ') {
+			h[k++] = *s;
+		}
+	}
+	h[k] = '\0';
+	unhex(h, out, n);
+}
+
+static const uint8_t *cm_find(const char *id, bool standard)
+{
+	static uint8_t d[T3_CSBK_BYTES];
+	for (size_t i = 0; i < sizeof cm_csbk / sizeof cm_csbk[0]; i++) {
+		if (strcmp(cm_csbk[i].id, id) == 0) {
+			cm_hex(cm_csbk[i].pdu, d, 10);
+			cm_hex(standard ? cm_csbk[i].standard : cm_csbk[i].captured, d + 10, 2);
+			return d;
+		}
+	}
+	return NULL;
+}
+
+static void capmax(void)
+{
+	for (size_t i = 0; i < sizeof cm_csbk / sizeof cm_csbk[0]; i++) {
+		const uint8_t *d = cm_find(cm_csbk[i].id, true);
+		CHECK(t3_crc_ok(d, T3_CRC_MASK_CSBK), "%s: the standard CRC passes", cm_csbk[i].id);
+		d = cm_find(cm_csbk[i].id, false);
+		CHECK(!t3_crc_ok(d, T3_CRC_MASK_CSBK), "%s: the captured (keyed) CRC fails", cm_csbk[i].id);
+	}
+	t3_csbk_t p;
+	t3_aloha_t a;
+	t3_syscode_t sc;
+	// The FID 0 Aloha is the standard's; the FID 0x10 one has its layout, PAR 1
+	CHECK(t3_csbk_parse(cm_find("A1", true), &p) && p.op == T3_OP_C_ALOHA && p.fid == 0 && p.u.aloha.version == 2 &&
+	      p.u.aloha.active_conn && p.u.aloha.nrand_wait == 7 && p.u.aloha.reg && p.u.aloha.backoff == 6 &&
+	      p.u.aloha.syscode == 0x408Fu && p.u.aloha.ms == 0, "A1: C_ALOHA");
+	t3_syscode_split(0x408Fu, &sc);
+	CHECK(sc.model == T3_MODEL_SMALL && sc.net == 1 && sc.site == 3 && sc.par == T3_PAR_AB, "A1: Small NET 1 SITE 3");
+	CHECK(!t3_cm_aloha_parse(cm_find("A1", true), &a), "A1 is FID 0: not the Motorola Aloha");
+	CHECK(!t3_csbk_parse(cm_find("A2", true), &p) && p.fid == T3_FID_MOTOROLA && p.op == T3_OP_C_ALOHA,
+	      "A2: FID 0x10, not decoded as the standard's");
+	CHECK(t3_cm_aloha_parse(cm_find("A2", true), &a) && a.syscode == 0x408Du && a.version == 2 && a.reg &&
+	      a.backoff == 6 && a.nrand_wait == 7, "A2: the FID 0x10 Aloha");
+	CHECK(t3_cm_aloha_parse(cm_find("D1", true), &a) && a.syscode == 0x8C3Du, "D1: Large NET 3 SITE 15");
+	t3_syscode_split(0x8C3Du, &sc);
+	CHECK(sc.model == T3_MODEL_LARGE && sc.net == 3 && sc.site == 15 && sc.par == T3_PAR_A, "D1: its code");
+	// Standard PDUs on Capacity Max
+	CHECK(t3_csbk_parse(cm_find("A3", true), &p) && p.op == T3_OP_C_BCAST && p.u.bcast.type == T3_ANN_ADJACENT &&
+	      p.u.bcast.syscode == 0x408Fu && (p.u.bcast.parms2 & 0xFFFu) == 1, "A3: Adjacent_Site on LPCN 1");
+	CHECK(t3_csbk_parse(cm_find("F3", true), &p) && (p.u.bcast.parms2 & 0xFFFu) == 38, "F3: LPCN 38");
+	CHECK(t3_csbk_parse(cm_find("A7", true), &p) && p.op == T3_OP_TV_GRANT && p.u.grant.lpcn == 9 &&
+	      p.u.grant.slot == 2 && !p.u.grant.late_entry && p.u.grant.dst == 125 && p.u.grant.src == 345, "A7");
+	CHECK(t3_csbk_parse(cm_find("A8", true), &p) && p.u.grant.lpcn == 9 && p.u.grant.slot == 1 &&
+	      p.u.grant.src == 10041001u, "A8: a 24-bit source");
+	CHECK(t3_csbk_parse(cm_find("B1", true), &p) && p.u.grant.lpcn == 659 && p.u.grant.slot == 2 &&
+	      p.u.grant.dst == 5790916u && p.u.grant.src == 2720633u, "B1");
+	CHECK(t3_csbk_parse(cm_find("A9", true), &p) && p.op == T3_OP_PD_GRANT && p.u.grant.dst == 10013309u &&
+	      p.u.grant.src == 291, "A9: PD_GRANT");
+	CHECK(t3_csbk_parse(cm_find("A14", true), &p) && p.op == T3_OP_P_CLEAR && p.u.clear.lpcn == 0 &&
+	      p.u.clear.group && p.u.clear.dst == 125 && p.u.clear.src == T3_ID_TSI, "A14: P_CLEAR");
+	CHECK(t3_csbk_parse(cm_find("A15", true), &p) && p.op == T3_OP_P_CLEAR && !p.u.clear.group &&
+	      p.u.clear.dst == T3_ID_ALLMSI, "A15: P_CLEAR to ALLMSI");
+
+	// Call announcements: one entry for each slot with a talkgroup
+	t3_cm_ann_t n;
+	CHECK(t3_cm_ann_parse(cm_find("A11", true), &n) && n.n == 1 && n.e[0].lpcn == 9 && n.e[0].slot == 2 &&
+	      n.e[0].tg == 125, "A11");
+	CHECK(t3_cm_ann_parse(cm_find("A12", true), &n) && n.n == 1 && n.e[0].lpcn == 9 && n.e[0].slot == 1 &&
+	      n.e[0].tg == 125, "A12");
+	CHECK(t3_cm_ann_parse(cm_find("A13", true), &n) && n.n == 1 && n.e[0].lpcn == 10 && n.e[0].slot == 2, "A13");
+	CHECK(t3_cm_ann_parse(cm_find("F4", true), &n) && n.n == 1 && n.e[0].lpcn == 14 && n.e[0].slot == 2 &&
+	      n.e[0].tg == 36, "F4");
+	uint8_t u[T3_CSBK_BYTES];
+	cm_hex("A2 10 00 90 00 7D 00 A3 20 00 48 43", u, sizeof u);
+	CHECK(t3_crc_ok(u, T3_CRC_MASK_CSBK), "U1: CRC");
+	CHECK(t3_cm_ann_parse(u, &n) && n.n == 2 && n.e[0].lpcn == 9 && n.e[0].slot == 2 && n.e[0].tg == 125 &&
+	      n.e[1].lpcn == 10 && n.e[1].slot == 1 && n.e[1].tg == 200, "U1: two channels");
+	cm_hex("A1 10 29 30 00 00 00 58 5C C4 E5 41", u, sizeof u);
+	CHECK(t3_crc_ok(u, T3_CRC_MASK_CSBK), "U2: CRC");
+	CHECK(t3_cm_ann_parse(u, &n) && n.n == 1 && n.e[0].lpcn == 659 && n.e[0].slot == 2 && n.e[0].tg == 5790916u,
+	      "U2: opcode 0x21, 24-bit talkgroup");
+	cm_hex("A2 10 00 EF F0 24 00 00 00 00 88 13", u, sizeof u);
+	CHECK(t3_crc_ok(u, T3_CRC_MASK_CSBK), "U3: CRC");
+	CHECK(t3_cm_ann_parse(u, &n) && n.n == 2 && n.e[0].lpcn == 14 && n.e[0].slot == 1 && n.e[0].tg == 1020 &&
+	      n.e[1].slot == 2 && n.e[1].tg == 36, "U3: 1020 and 36");
+	// Under FID 0 the opcodes are C_ACKU and P_ACKD: no announcement
+	u[1] = 0;
+	CHECK(!t3_cm_ann_parse(u, &n), "FID 0: not an announcement");
+	CHECK(!t3_cm_ann_parse(cm_find("A2", true), &n), "the Aloha is no announcement");
+
+	// Short LCs: the CRC-8 passes, RAS or not
+	static const struct {
+		uint32_t slc;
+		uint8_t crc;
+	} slc[] = {
+		{ 0x2408E00u, 0xCA }, { 0x3408C00u, 0xF6 }, { 0x2840600u, 0xF2 }, { 0x3D00800u, 0xBD }, { 0xE585CC4u, 0x13 },
+		{ 0xF293800u, 0xFA },
+	};
+	for (size_t i = 0; i < sizeof slc / sizeof slc[0]; i++) {
+		CHECK(dmrShortLcCrc8(slc[i].slc) == slc[i].crc, "short LC %07x: CRC-8 %02x", (unsigned)slc[i].slc,
+		      dmrShortLcCrc8(slc[i].slc));
+	}
+	CHECK(dmrShortLcCrc8(0xF293800u) != 0xFB, "B4x: its CRC-8 fails");
+	t3_sysparms_t sp;
+	CHECK(t3_sysparms_parse(0x2408E00u, &sp) && sp.control && sp.model == T3_MODEL_SMALL &&
+	      sp.netsite == (t3_syscode_14(0x408Fu) & 0xFFFu) && sp.flag && sp.csc == 0, "A16: C_SYS_Parms");
+	CHECK(t3_sysparms_parse(0x3408C00u, &sp) && !sp.control && !sp.flag && sp.csc == 0, "A17: P_SYS_Parms, type 0");
+	CHECK(!t3_sysparms_parse(0xF293800u, &sp) && !t3_sysparms_parse(0xE585CC4u, &sp), "SLCO 14, 15: not SYS_Parms");
+}
+
 int main(int argc, char **argv)
 {
 	vectors(argc > 1 ? argv[1] : "data/t3_vectors.jsonl");
 	rules();
 	udt();
 	auth();
+	capmax();
 	printf("t3PduTest: %d checks, %d failures\n", checks, failures);
 	return failures ? 1 : 0;
 }

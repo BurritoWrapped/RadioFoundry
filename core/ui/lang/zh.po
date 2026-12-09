@@ -5025,6 +5025,11 @@ msgid "Registration refused"
 msgstr "注册已拒绝"
 
 #: core/ui/ui_screens.c
+msgctxt "DENY_WHY_TRBO_RX_ONLY"
+msgid "This system is receive only"
+msgstr "此系统只接收"
+
+#: core/ui/ui_screens.c
 msgctxt "DENY_WHY_TRUNK_UNMAPPED"
 msgid "Unknown channel "
 msgstr "无此信道 "
@@ -5155,6 +5160,11 @@ msgid "Fallback"
 msgstr "备用信道"
 
 #: core/ui/ui_screens.c
+msgctxt "TRUNK_STATE_RESTRICTED"
+msgid "Restricted access"
+msgstr "接入受限"
+
+#: core/ui/ui_screens.c
 msgctxt "TRUNK_STATE_OTHER_SYSTEM"
 msgid "Other system"
 msgstr "其他系统"
@@ -5200,6 +5210,21 @@ msgid "System"
 msgstr "系统"
 
 #: core/ui/ui_screens.c
+msgctxt "CAPPLUS_STATE_NO_SYSTEM"
+msgid "No system"
+msgstr "无系统"
+
+#: core/ui/ui_screens.c
+msgctxt "CAPPLUS_STATE_REST_CHANNEL"
+msgid "Rest Channel"
+msgstr "空闲信道"
+
+#: core/ui/ui_screens.c
+msgctxt "CAPPLUS_CHIP_CALLER"
+msgid "From "
+msgstr "来自 "
+
+#: core/ui/ui_screens.c
 msgctxt "HOME_CHIP_ROAM_LOCK"
 msgid "Lock"
 msgstr "锁"
@@ -5223,6 +5248,16 @@ msgstr "数听"
 msgctxt "HOME_CHIP_PRIVACY"
 msgid "Priv"
 msgstr "加密"
+
+#: core/ui/ui_screens.c
+msgctxt "TRUNK_FIX_ACCEPT_BAD_CRC"
+msgid "Turn on Accept Invalid CRC"
+msgstr "请开启“接受无效 CRC”"
+
+#: core/ui/ui_screens.c
+msgctxt "TRUNK_WHY_RESTRICTED"
+msgid "Control messages fail checks"
+msgstr "信令检查失败"
 
 #: core/ui/ui_screens.c
 msgctxt "TRUNK_OTHER_KIND"
@@ -5278,6 +5313,36 @@ msgstr "，仅 A 类"
 msgctxt "TRUNK_OTHER_CAT_B"
 msgid ", category B only"
 msgstr "，仅 B 类"
+
+#: core/ui/ui_screens.c
+msgctxt "CAPPLUS_OTHER_TIER3"
+msgid "Heard a Tier III system"
+msgstr "收到 Tier III 系统"
+
+#: core/ui/ui_screens.c
+msgctxt "CAPPLUS_OTHER_CONNECT_PLUS"
+msgid "Heard a Connect Plus system"
+msgstr "收到 Connect Plus 系统"
+
+#: core/ui/ui_screens.c
+msgctxt "CAPPLUS_OTHER_CAPMAX"
+msgid "Heard a Capacity Max system"
+msgstr "收到 Capacity Max 系统"
+
+#: core/ui/ui_screens.c
+msgctxt "CAPPLUS_OTHER_CAPPLUS"
+msgid "Heard a Capacity Plus system"
+msgstr "收到 Capacity Plus 系统"
+
+#: core/ui/ui_screens.c
+msgctxt "CAPPLUS_OTHER_NETWORK"
+msgid "Heard Connect Plus network "
+msgstr "收到 Connect Plus 网络 "
+
+#: core/ui/ui_screens.c
+msgctxt "CAPPLUS_UNMAPPED_RPT"
+msgid "Missing repeater "
+msgstr "未设置中继台 "
 
 #: core/ui/ui_screens.c
 msgctxt "CALL_BODY_PRIVATE_ID"

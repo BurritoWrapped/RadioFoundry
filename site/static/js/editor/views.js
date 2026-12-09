@@ -346,7 +346,7 @@ export function channelForm(m, t, { features = null } = {}) {
 		{ group: t("editor.form.basic") },
 		txt("name", "editor.col.name", name(LIMITS.name)(t)),
 		sel("mode", "editor.col.mode", mode.options, { get: mode.get, set: mode.set }),
-		{ type: "note", key: "kindNote", text: (value, w) => (w?.kind && !ownFreqs(w) ? t("editor.modes.freqs_system") : "") },
+		{ type: "note", key: "kindNote", text: (value, w) => (w?.kind && !ownFreqs(w) ? t(kindMod(w)?.freqsNote ?? "editor.modes.freqs_system") : "") },
 		{ ...sel("power", "editor.col.power", () => powerOptions(t)), disabled: noTx },
 		// in a receive-only band TX follows RX, locked (rxFreq); RX Only locks TX where it is
 		{ type: "pair", key: "freqs", show: ownFreqs, disabled: noTx,

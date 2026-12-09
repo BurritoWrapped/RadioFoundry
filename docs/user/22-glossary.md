@@ -15,6 +15,7 @@ Terms the user guide uses. In the web version, hover over, focus or tap a dotted
 | <a id="t-call-alert"></a>Call alert | A DMR page that makes another radio ring. |
 | <a id="t-color-code"></a>Color code (CC) | A number from 0 to 15 a DMR channel uses. Radios only hear calls with their color code. |
 | <a id="t-confirmed-data"></a>Confirmed data | DMR packet data the receiving radio acknowledges. What didn't arrive is sent again. |
+| <a id="t-control-channel"></a>Control channel | The repeater slot of a trunked site that tells radios where each call goes, on Tier III and Connect Plus. Radios wait there between calls. [More](09-dmr.md) |
 | <a id="t-dmr"></a>DMR | Digital Mobile Radio, the ETSI digital radio standard (TS 102 361). |
 | <a id="t-hang-time"></a>Hang time | How long after a call a repeater or radio keeps the call's talkgroup ready for a reply. |
 | <a id="t-pi-header"></a>PI header (PI headers, PI) | A DMR privacy header that identifies the algorithm, key ID and message indicator for an encrypted call. |
@@ -62,10 +63,14 @@ Terms the user guide uses. In the web version, hover over, focus or tap a dotted
 |---|---|
 | <a id="t-ars"></a>ARS | Automatic Registration Service: a radio tells a presence server it is on the air. |
 | <a id="t-basic-privacy"></a>Basic privacy (Basic Privacy, Enhanced privacy, Enhanced Privacy) | A fixed voice scrambling from Motorola and Anytone radios. Not encryption. |
+| <a id="t-capacity-plus"></a>Capacity Plus (Cap+) | A MOTOTRBO single-site trunking mode in which the radios share a pool of repeater channels. [More](09-dmr.md) |
+| <a id="t-connect-plus"></a>Connect Plus | A MOTOTRBO multi-site trunking system with a central controller. Each site has a control channel. [More](09-dmr.md) |
 | <a id="t-control-station"></a>Control station | A radio a dispatch program on a computer uses to reach the fleet over the air. |
 | <a id="t-cps"></a>CPS | Customer programming software: the program that writes the codeplug. RadioFoundry uses qdmr. [More](04-programming.md) |
+| <a id="t-linked-capacity-plus"></a>Linked Capacity Plus (LCP) | A MOTOTRBO system of several Capacity Plus sites joined by a network. |
 | <a id="t-lrrp"></a>LRRP (LIP) | Location Request and Response Protocol: a dispatcher asks a radio for its position. Motorola's position format; the standard has LIP. |
 | <a id="t-mototrbo"></a>MOTOTRBO | Motorola's DMR product line. Its extensions (ARS, TMS, LRRP, Capacity Plus) are not in the ETSI standard. |
+| <a id="t-rest-channel"></a>Rest Channel | The repeater slot of a Capacity Plus system that tells radios where each call goes. Radios wait there between calls. [More](09-dmr.md) |
 | <a id="t-tms"></a>TMS | Text message service: Motorola's text message format on DMR. The standard's own short data uses other formats. |
 | <a id="t-tyt"></a>TYT | A Chinese maker of DMR radios. |
 

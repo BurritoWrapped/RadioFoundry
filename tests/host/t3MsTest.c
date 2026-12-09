@@ -993,6 +993,378 @@ static void test_stop(void)
 	CHECK(ms.state == T3_OFF && nact == n0, "stopped engine is silent");
 }
 
+// ---- MOTOTRBO Capacity Max (T3_OPT_CAPMAX, docs/spec/capacity-max.md 9, 10.6) ----
+
+// The captured CSBKs of capacity-max.md 10.1-10.2, octets 0-11 as captured: restricted access, so each CRC is keyed and
+// fails the standard check. cm_pdu gives the "constructed" form, octets 0-9 with the standard CRC, unless captured
+static const struct {
+	const char *id, *hex;
+} cm_v[] = {
+	{ "A1", "99000900F6408F000000077F" }, { "A2", "99100900F6408D00000011 14" },
+	{ "A3", "A800320436408FC0000182 1E" }, { "A4", "A800320456408FC00005 2286" },
+	{ "A5", "A800320496408FC0000C 5B63" }, { "A6", "A8003204B6408FC0000E FA3E" },
+	{ "A7", "B100009800007D000159 0588" }, { "A13", "A21000A0007D00000000 ACF5" },
+	{ "A14", "AE00000100007DFFFECA D175" }, { "F1", "99000900F68407000000 00C8" },
+	{ "F2", "99100900F68405000000 16A3" }, { "D1", "99100900F68C3D000000 2BF1" },
+	// constructed only (capacity-max.md 10.3): their CRC is the standard one already
+	{ "U1", "A2100090007D00A32000 4843" }, { "U2", "A1102930000000585CC4 E541" },
+};
+
+static const uint8_t *cm_pdu(const char *id, bool captured)
+{
+	static uint8_t d[T3_CSBK_BYTES];
+	for (size_t i = 0; i < sizeof cm_v / sizeof cm_v[0]; i++) {
+		if (strcmp(cm_v[i].id, id) != 0) {
+			continue;
+		}
+		const char *h = cm_v[i].hex;
+		for (size_t k = 0; k < T3_CSBK_BYTES; k++) {
+			while (*h == ' ') {
+				h++;
+			}
+			unsigned v = 0;
+			sscanf(h, "%2x", &v);
+			d[k] = (uint8_t)v;
+			h += 2;
+		}
+		if (!captured) {
+			t3_crc_append(d, T3_CRC_MASK_CSBK);
+		}
+		return d;
+	}
+	printf("no vector %s\n", id);
+	failures++;
+	return d;
+}
+
+static void cm_rx(t3_ms_t *ms, uint8_t slot, const char *id, bool captured)
+{
+	rx(ms, slot, T3_DT_CSBK, CC, cm_pdu(id, captured));
+}
+
+// The LPCN table of a Capacity Max system (no fixed plan, no Chan_Freq: capacity-max.md 5)
+static const t3_chan_t cm_table[] = {
+	{ 9, T3_CC_ANY, 460090000u, 465090000u }, { 10, T3_CC_ANY, 460100000u, 465100000u },
+	{ 14, T3_CC_ANY, 460140000u, 465140000u }, { 15, T3_CC_ANY, 460150000u, 465150000u },
+	{ 659, T3_CC_ANY, 466590000u, 471590000u },
+};
+#define CM_CTRL_HZ	460010000u
+
+// System A (Small NET 1) or F (Large NET 1), one control channel, the table without LPCN 659 unless with659
+static void cm_setup(uint8_t model, uint16_t opts, bool with659)
+{
+	setup();
+	cfg.auth.model = model;
+	cfg.auth.net = 1;
+	cfg.plan.fixed = (t3_fixed_plan_t){ 0 };
+	cfg.plan.learn = false;
+	cfg.plan.table = cm_table;
+	cfg.plan.ntable = (uint16_t)(sizeof cm_table / sizeof cm_table[0] - (with659 ? 0u : 1u));
+	cfg.ctrl[0] = (t3_chan_t){ .lcn = 0, .cc = T3_CC_ANY, .rx_hz = CM_CTRL_HZ, .tx_hz = CM_CTRL_HZ + 5000000u };
+	cfg.nctrl = 1;
+	cfg.tg[0] = (t3_tg_t){ 125, T3_TG_LISTEN | T3_TG_TALK };
+	cfg.tg[1] = (t3_tg_t){ 5790916u, T3_TG_LISTEN };
+	cfg.ntg = 2;
+	cfg.opts = opts;
+}
+
+static void cm_start(t3_ms_t *ms)
+{
+	t3_ms_start(ms, &cfg, T);
+	poll_all(ms);
+	adv(ms, 100);
+}
+
+// Camped on system A with constructed (standard CRC) PDUs
+static void cm_camp_a(t3_ms_t *ms, uint16_t opts)
+{
+	cm_setup(T3_MODEL_SMALL, opts, false);
+	cm_start(ms);
+	cm_rx(ms, 1, "A1", false);
+	CHECK(ms->state == T3_CAMPED, "camped on A1: %s", t3_state_name(ms->state));
+}
+
+#define CM_OPTS	(T3_OPT_CAPMAX | T3_OPT_PRIVATE | T3_OPT_LISTEN_ONLY)
+
+static void test_capmax_camp(void)
+{
+	t3_ms_t ms;
+	uint16_t code;
+	uint8_t fid;
+	// Camp: F1 on the programmed control channel's slot 1
+	cm_setup(T3_MODEL_LARGE, CM_OPTS, false);
+	cfg.auth.category = T3_PAR_B;	// the FID 0x10 Aloha's PAR 1 must not refuse a category B radio
+	cm_start(&ms);
+	cm_rx(&ms, 1, "F1", false);
+	t3_syscode_t sc;
+	t3_syscode_split(ms.syscode, &sc);
+	CHECK(ms.state == T3_CAMPED && sc.model == T3_MODEL_LARGE && sc.net == 1 && sc.site == 1, "F1: camped");
+	// Slot 2 Aloha: still camped, the slot marked, nothing reported
+	adv(&ms, 60);
+	cm_rx(&ms, 2, "F2", false);
+	CHECK(ms.state == T3_CAMPED && ms.tscc_slots == 3 && ms.st.cm_alohas == 1 && ms.syscode == 0x8407u &&
+	      ms.st.foreign == 0, "F2: an Aloha of the system, slots %u", ms.tscc_slots);
+	// T_Nosig restarted by slot 2's Aloha alone
+	for (int i = 0; i < 100; i++) {
+		adv(&ms, 60);
+		cm_rx(&ms, 2, "F2", false);
+	}
+	CHECK(ms.state == T3_CAMPED, "slot 2's Aloha keeps the TSCC");
+
+	// Slot 2 Aloha alone, hunting: F2 confirms (a category B radio too); D1 is another system
+	cm_setup(T3_MODEL_LARGE, CM_OPTS, false);
+	cfg.auth.category = T3_PAR_B;
+	cm_start(&ms);
+	cm_rx(&ms, 2, "F2", false);
+	cm_rx(&ms, 2, "F2", false);
+	CHECK(ms.state == T3_CAMPED && ms.tscc_slots == 2 && !t3_ms_other_fid(&ms, T, &fid), "F2 alone confirms");
+	cm_setup(T3_MODEL_LARGE, CM_OPTS, false);
+	cm_start(&ms);
+	cm_rx(&ms, 2, "D1", false);
+	cm_rx(&ms, 2, "D1", false);
+	CHECK(ms.state == T3_HUNT && ms.st.foreign == 1 && t3_ms_other(&ms, T, &code) && (code >> 2) == (0x8C3Du >> 2) &&
+	      !t3_ms_other_fid(&ms, T, &fid), "D1: another system (NET 3), not another kind");
+
+	// Other FID 0x10 CSBKs with a good CRC never name a system of another kind on a Capacity Max system
+	cm_setup(T3_MODEL_LARGE, CM_OPTS, false);
+	cm_start(&ms);
+	other_fid_csbk(&ms, 0x10, true);
+	other_fid_csbk(&ms, 0x10, true);
+	other_fid_csbk(&ms, 0x10, true);
+	CHECK(ms.state == T3_HUNT && !t3_ms_other_fid(&ms, T, &fid), "FID 0x10: not another kind");
+	other_fid_csbk(&ms, 0x06, true);
+	other_fid_csbk(&ms, 0x06, true);
+	CHECK(t3_ms_other_fid(&ms, T, &fid) && fid == 0x06, "FID 0x06 still is");
+
+	// Option off: the plain Tier III engine. F2 confirms nothing and counts toward another kind
+	cm_setup(T3_MODEL_LARGE, T3_OPT_PRIVATE | T3_OPT_LISTEN_ONLY, false);
+	cm_start(&ms);
+	cm_rx(&ms, 2, "F2", false);
+	cm_rx(&ms, 2, "F2", false);
+	CHECK(ms.state == T3_HUNT && ms.st.cm_alohas == 0 && t3_ms_other_fid(&ms, T, &fid) && fid == 0x10,
+	      "off: F2 is FID 0x10 of another kind");
+	cm_rx(&ms, 1, "F1", false);
+	adv(&ms, 60);
+	cm_rx(&ms, 2, "F2", false);
+	CHECK(ms.state == T3_CAMPED && ms.tscc_slots == 1, "off: camped on F1, slot 2 not the TSCC's");
+
+	// Receive only: a Capacity Max system never registers, whatever the transmit side says
+	cm_setup(T3_MODEL_LARGE, T3_OPT_CAPMAX | T3_OPT_PRIVATE, false);
+	cm_start(&ms);
+	cm_rx(&ms, 1, "F1", false);
+	CHECK(ms.state == T3_CAMPED && ms.reg == T3_REG_LISTEN, "listen only: reg %s", t3_reg_name(ms.reg));
+	CHECK(!t3_ms_request(&ms, T, 125, true, false) && ms.ax.result == T3_RES_NOT_ALLOWED, "PTT: not allowed");
+}
+
+static void test_capmax_follow(void)
+{
+	t3_ms_t ms;
+	// New call: A7 (Late_Entry 0)
+	cm_camp_a(&ms, CM_OPTS);
+	adv(&ms, 60);
+	cm_rx(&ms, 1, "A7", false);
+	CHECK(ms.state == T3_FOLLOW && ms.call.chan.lcn == 9 && ms.call.slot == 2 && last.chan.rx_hz == 460090000u &&
+	      last.slot == 2 && last.payload, "A7: LPCN 9 slot 2");
+	// Grant on the payload slot: the call followed, no change
+	int n0 = nact;
+	adv(&ms, 60);
+	cm_rx(&ms, 2, "A7", false);
+	CHECK(ms.state == T3_FOLLOW && nact == n0, "A7 on the payload slot: no move");
+	// Return: A14 on the call's slot
+	adv(&ms, 60);
+	cm_rx(&ms, 2, "A14", false);
+	CHECK(ms.state == T3_CAMPED && last.chan.rx_hz == CM_CTRL_HZ && last.slot == 0, "A14: back");
+
+	// Late entry: A13 names a call whose grant wasn't heard
+	cm_camp_a(&ms, CM_OPTS);
+	adv(&ms, 60);
+	cm_rx(&ms, 1, "A13", false);
+	CHECK(ms.state == T3_FOLLOW && ms.call.chan.lcn == 10 && ms.call.slot == 2 && ms.call.dst == 125 &&
+	      ms.call.src == 0 && ms.call.group && !ms.call.emergency && ms.st.cm_anns == 1, "A13: LPCN 10 slot 2");
+	// The user leaves it: A13 again within 2 s (and after) doesn't pull the radio back
+	t3_ms_end_call(&ms, T);
+	poll_all(&ms);
+	CHECK(ms.state == T3_CAMPED, "left");
+	adv(&ms, 500);
+	cm_rx(&ms, 1, "A13", false);
+	CHECK(ms.state == T3_CAMPED, "left: A13 within 2 s not followed");
+	adv(&ms, T3_REGRANT_MS);
+	cm_rx(&ms, 1, "A13", false);
+	CHECK(ms.state == T3_CAMPED, "left: its announcements never pull it back");
+	// ... a new call to the talkgroup (Late_Entry 0) does
+	cm_rx(&ms, 1, "A7", false);
+	CHECK(ms.state == T3_FOLLOW && ms.call.chan.lcn == 9, "a new grant is followed");
+
+	// The call ended by P_CLEAR: its announcements within the re-grant hold are the old call's
+	cm_camp_a(&ms, CM_OPTS);
+	adv(&ms, 60);
+	cm_rx(&ms, 1, "A13", false);
+	adv(&ms, 200);
+	uint8_t clr[T3_CSBK_BYTES];
+	t3_csbk_t c = { .lb = true, .op = T3_OP_P_CLEAR };
+	c.u.clear = (t3_clear_t){ T3_LPCN_NULL, true, 125, T3_ID_TSI };
+	t3_csbk_build(&c, T3_CRC_MASK_CSBK, clr);
+	rx(&ms, 2, T3_DT_CSBK, CC, clr);
+	CHECK(ms.state == T3_CAMPED, "P_CLEAR: back");
+	adv(&ms, 500);
+	cm_rx(&ms, 1, "A13", false);
+	CHECK(ms.state == T3_CAMPED, "the hold: not followed");
+	adv(&ms, T3_REGRANT_MS);
+	cm_rx(&ms, 1, "A13", false);
+	CHECK(ms.state == T3_FOLLOW, "after the hold: followed again");
+
+	// Two-channel announcement: talkgroup 200 listened to, 125 not
+	cm_camp_a(&ms, CM_OPTS);
+	cfg.tg[0] = (t3_tg_t){ 200, T3_TG_LISTEN };
+	adv(&ms, 60);
+	cm_rx(&ms, 1, "U1", false);
+	CHECK(ms.state == T3_FOLLOW && ms.call.chan.lcn == 10 && ms.call.slot == 1 && ms.call.dst == 200 &&
+	      ms.st.cm_anns == 2, "U1: LPCN 10 slot 1");
+
+	// 24-bit announcement (opcode 0x21)
+	cm_setup(T3_MODEL_SMALL, CM_OPTS, true);
+	cm_start(&ms);
+	cm_rx(&ms, 1, "A1", false);
+	adv(&ms, 60);
+	cm_rx(&ms, 1, "U2", false);
+	CHECK(ms.state == T3_FOLLOW && ms.call.chan.lcn == 659 && ms.call.slot == 2 && ms.call.dst == 5790916u,
+	      "U2: LPCN 659 slot 2");
+	// Unmapped: LPCN 659 not in the table
+	cm_camp_a(&ms, CM_OPTS);
+	adv(&ms, 60);
+	cm_rx(&ms, 1, "U2", false);
+	CHECK(ms.state == T3_CAMPED && ms.st.unmapped == 1 && ms.st.last_unmapped == 659, "U2 unmapped: %u, %u",
+	      ms.st.unmapped, ms.st.last_unmapped);
+
+	// Option off: the announcements are Motorola's, never followed
+	cm_camp_a(&ms, T3_OPT_PRIVATE | T3_OPT_LISTEN_ONLY);
+	adv(&ms, 60);
+	cm_rx(&ms, 1, "A13", false);
+	CHECK(ms.state == T3_CAMPED && ms.st.cm_anns == 0 && ms.st.grants == 0, "off: A13 ignored");
+	cm_rx(&ms, 1, "A7", false);
+	CHECK(ms.state == T3_FOLLOW && ms.call.chan.lcn == 9, "off: the standard grant is followed");
+
+	// SLCO 15 on a Tier III carrier: following a call, P_SYS_Parms then the activity update. Never a rest channel:
+	// no retune, with the option or without
+	for (int on = 0; on < 2; on++) {
+		cm_camp_a(&ms, on ? CM_OPTS : (uint16_t)(T3_OPT_PRIVATE | T3_OPT_LISTEN_ONLY));
+		adv(&ms, 60);
+		cm_rx(&ms, 1, "A7", false);
+		adv(&ms, 100);
+		n0 = nact;
+		t3_ms_slc(&ms, T, 0x3408C00u);	// A17
+		poll_all(&ms);
+		t3_ms_slc(&ms, T, 0xF293800u);	// B4
+		poll_all(&ms);
+		t3_ms_slc(&ms, T, 0xE585CC4u);	// B3
+		poll_all(&ms);
+		CHECK(ms.state == T3_FOLLOW && nact == n0 && ms.call.chan.lcn == 9 && ms.st.cm_slc == 2,
+		      "SLCO 15 (%d): no retune", on);
+	}
+}
+
+static void test_capmax_ras(void)
+{
+	t3_ms_t ms;
+	// RAS strict: A1 and A2 as captured fail; our C_SYS_Parms twice gives the hint
+	cm_setup(T3_MODEL_SMALL, CM_OPTS, false);
+	cm_start(&ms);
+	cm_rx(&ms, 1, "A1", true);
+	adv(&ms, 30);
+	cm_rx(&ms, 2, "A2", true);
+	CHECK(ms.state == T3_HUNT && ms.st.crc_bad == 2, "RAS strict: not camped");
+	CHECK(!t3_ms_ras_hint(&ms, T), "no hint before a short LC");
+	t3_ms_slc(&ms, T, 0x2408E00u);	// A16
+	CHECK(!t3_ms_ras_hint(&ms, T), "one short LC may be a corrupt word");
+	adv(&ms, 120);
+	t3_ms_slc(&ms, T, 0x2408E00u);
+	CHECK(t3_ms_ras_hint(&ms, T), "A16 twice: the hint");
+	adv(&ms, T3_OTHER_MS + 100);
+	CHECK(!t3_ms_ras_hint(&ms, T), "it goes after T3_OTHER_MS");
+	// No hint where a CSBK passes, with Accept invalid CRC on, or on a plain Tier III system
+	cm_setup(T3_MODEL_SMALL, CM_OPTS, false);
+	cm_start(&ms);
+	other_fid_csbk(&ms, 0x10, true);
+	cm_rx(&ms, 1, "A1", true);
+	t3_ms_slc(&ms, T, 0x2408E00u);
+	t3_ms_slc(&ms, T, 0x2408E00u);
+	CHECK(!t3_ms_ras_hint(&ms, T), "a CSBK passed: no hint");
+	for (int k = 0; k < 2; k++) {
+		cm_setup(T3_MODEL_SMALL, k ? (T3_OPT_PRIVATE | T3_OPT_LISTEN_ONLY) : (CM_OPTS | T3_OPT_ACCEPT_BAD_CRC), false);
+		cm_start(&ms);
+		cm_rx(&ms, 1, "F1", true);
+		t3_ms_slc(&ms, T, 0x2408E00u);
+		t3_ms_slc(&ms, T, 0x2408E00u);
+		CHECK(!t3_ms_ras_hint(&ms, T), "no hint (%d)", k);
+	}
+
+	// RAS accepted: A1, A2, A1, A2 as captured, alternating slots
+	cm_setup(T3_MODEL_SMALL, CM_OPTS | T3_OPT_ACCEPT_BAD_CRC, false);
+	cm_start(&ms);
+	static const char *const acc[] = { "A1", "A2", "A1", "A2" };
+	for (int i = 0; i < 4; i++) {
+		cm_rx(&ms, (uint8_t)(1 + i % 2), acc[i], true);
+		adv(&ms, 30);
+	}
+	CHECK(ms.state == T3_CAMPED && ms.unverified && ms.reg == T3_REG_LISTEN && ms.st.crc_taken == 2 &&
+	      ms.tscc_slots == 3, "RAS accepted: camped, listen only, taken %u", ms.st.crc_taken);
+
+	// RAS window: slot 1 cycles through the Aloha and four neighbors, slot 2 repeats its Aloha. Per-slot memory of 8
+	// takes A1 and A3 on their second arrival; one shared memory of 4 (the option off) takes neither
+	static const char *const win[] = { "A1", "A2", "A3", "A2", "A4", "A2", "A5", "A2", "A6", "A2", "A1", "A2", "A3" };
+	for (int on = 0; on < 2; on++) {
+		cm_setup(T3_MODEL_SMALL, (uint16_t)((on ? CM_OPTS : (T3_OPT_PRIVATE | T3_OPT_LISTEN_ONLY)) |
+						      T3_OPT_ACCEPT_BAD_CRC), false);
+		cm_start(&ms);
+		bool took[13];
+		for (int i = 0; i < 13; i++) {
+			uint32_t before = ms.st.crc_taken;
+			cm_rx(&ms, (uint8_t)(1 + i % 2), win[i], true);
+			took[i] = ms.st.crc_taken != before;
+			adv(&ms, 30);
+		}
+		CHECK(took[10] == (on != 0) && took[12] == (on != 0), "window (%d): A1 %d, A3 %d", on, took[10], took[12]);
+		CHECK(on ? ms.state == T3_CAMPED : ms.state == T3_HUNT, "window (%d): %s", on, t3_state_name(ms.state));
+	}
+}
+
+// A sleeping control channel (capacity-max.md 6.5): T_Nosig and the hunt dwell follow the beacon interval
+static void test_capmax_beacon(void)
+{
+	t3_ms_t ms;
+	for (int on = 0; on < 2; on++) {
+		cm_setup(T3_MODEL_SMALL, on ? CM_OPTS : (uint16_t)(T3_OPT_PRIVATE | T3_OPT_LISTEN_ONLY), false);
+		cfg.beacon_s = 8;
+		cfg.leave_dbm = -100;	// with somewhere else to hunt, a weak TSCC would be left after T3_WEAK_MS
+		cfg.ctrl[1] = (t3_chan_t){ .lcn = 0, .cc = T3_CC_ANY, .rx_hz = CM_CTRL_HZ + 12500u, .tx_hz = 0 };
+		cfg.nctrl = 2;
+		cm_start(&ms);
+		cm_rx(&ms, 1, "A1", false);
+		CHECK(ms.state == T3_CAMPED, "beacon (%d): camped", on);
+		// Silent between beacons, the level of no signal: kept until a beacon interval and a second
+		for (int i = 0; i < 70; i++) {
+			adv(&ms, 100);
+			t3_ms_level(&ms, T, -120);
+		}
+		CHECK(on ? ms.state == T3_CAMPED : ms.state == T3_HUNT, "beacon (%d): 7 s of silence, %s", on,
+		      t3_state_name(ms.state));
+		if (!on) {
+			continue;
+		}
+		cm_rx(&ms, 1, "A1", false);	// the next beacon
+		adv(&ms, 8900);
+		CHECK(ms.state == T3_CAMPED, "beacon: kept to 9 s");
+		adv(&ms, 200);
+		CHECK(ms.state == T3_HUNT, "beacon: lost after 9 s");
+		// The dwell: a beacon interval and the beacon on each candidate
+		int n0 = nact;
+		adv(&ms, 8000);
+		CHECK(nact == n0, "dwell: still on the candidate after 8 s");
+		adv(&ms, 400);
+		CHECK(nact == n0 + 1, "dwell: next after 8.24 s");
+	}
+}
+
 int main(void)
 {
 	test_hunt();
@@ -1012,6 +1384,10 @@ int main(void)
 	test_weak_hold();
 	test_level_average();
 	test_stop();
+	test_capmax_camp();
+	test_capmax_follow();
+	test_capmax_ras();
+	test_capmax_beacon();
 	printf("t3MsTest: %d checks, %d failures\n", checks, failures);
 	return failures != 0;
 }

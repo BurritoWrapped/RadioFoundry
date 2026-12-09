@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 The RadioFoundry Authors
-# Test vectors of docs/spec/channel-modes.md, p25-codeplug.md and nxdn-codeplug.md, read by the host tests (C) and the Codeplug
-# Editor's tests (JS). One vector a line, fields split on spaces; "-" is no bytes; numbers are hex without 0x.
+# Test vectors of docs/spec/channel-modes.md, p25-codeplug.md, nxdn-codeplug.md and mototrbo-trunked-codeplug.md, read by
+# the host tests (C) and the Codeplug Editor's tests (JS). One vector a line, fields split on spaces; "-" is no bytes;
+# numbers are hex without 0x.
 #
 # check <name check> <name: the rest of the line>
 check 706C
@@ -96,3 +97,55 @@ nxdnunit 3930 3E8 3039
 nxdnunit EFFF 3E8 FFEF
 nxdnunit F0FF 3E8 3E8
 nxdnunit 30 3E8 3E8
+#
+# cpsys <block> <kind> <options as read> <loss ms> <home site> <fallback hold s> <Network ID>: a MOTOTRBO trunked
+# system's block as the radio reads it, kind 0 Capacity Plus, 1 Linked Capacity Plus, 2 Connect Plus, with trunked
+# (Connect Plus: control channel) repeaters on sites 1-15. cpsys <block> -: a kind the radio doesn't know, never used
+cpsys - 0 0 0 0 0 0
+cpsys 000000000000 0 0 0 0 0 0
+cpsys 011F000A031E 1 1F 2710 3 1E 0
+cpsys 00FFFF0A031E 0 1F 2710 0 1E 0
+cpsys 00FFFFFF10FF 0 1F FDE8 0 FF 0
+cpsys 010000420F 1 0 FDE8 F 0 0
+cpsys 010000410F 1 0 FDE8 F 0 0
+cpsys 01 1 0 0 0 0 0
+cpsys 0104 1 0 0 0 0 0
+cpsys 010400 1 4 0 0 0 0
+cpsys 0102000510 1 2 1388 0 0 0
+cpsys 000000000000FFFF 0 0 0 0 0 0
+cpsys 02 2 0 0 0 0 0
+cpsys 021F00020C1E8D00 2 6 7D0 C 1E 8D
+cpsys 0200000000008DF0 2 0 0 0 0 8D
+cpsys 0204000000000F 2 4 0 0 0 0
+cpsys 02000042FF000F00 2 0 FDE8 0 0 F
+cpsys 03 -
+cpsys FEFFFFFF10FF -
+cpsys 0F0000420F -
+#
+# cpchan <kind> <entry flags> <group> <body> <taken: 1> [<site> <number> <color code> <flag> <RX Hz> <TX Hz>]: a
+# repeater entry (class 0) as the radio takes it, or skips it. flag: a data revert channel on Capacity Plus, a control
+# channel repeater on Connect Plus
+cpchan 0 01 00 010094E7E11AD4322E1B01 1 0 1 1 0 1AE1E794 1B2E32D4
+cpchan 0 01 FF 100094E7E11A000000001F 1 0 10 F 0 1AE1E794 0
+cpchan 0 01 00 110094E7E11AD4322E1B01 0
+cpchan 0 00 00 21003C49E21A0000000002 1 0 21 2 1 1AE2493C 0
+cpchan 0 00 00 FD0094E7E11A0000000002 1 0 FD 2 1 1AE1E794 0
+cpchan 0 00 00 FE0094E7E11A0000000002 0
+cpchan 0 01 00 000094E7E11AD4322E1B01 0
+cpchan 0 01 00 010000000000D4322E1B01 0
+cpchan 0 01 00 010094E7E11AD4322E1B 0
+cpchan 1 01 03 020094E7E11AD4322E1B07 1 3 2 7 0 1AE1E794 1B2E32D4
+cpchan 1 01 0F 020094E7E11AD4322E1B07 1 F 2 7 0 1AE1E794 1B2E32D4
+cpchan 1 01 00 020094E7E11AD4322E1B07 0
+cpchan 1 01 10 020094E7E11AD4322E1B07 0
+cpchan 1 01 FF 020094E7E11AD4322E1B07 0
+cpchan 1 11 01 050094E7E11AD4322E1B03AA 1 1 5 3 0 1AE1E794 1B2E32D4
+cpchan 2 01 09 010094E7E11AD4322E1B01 1 9 1 1 1 1AE1E794 1B2E32D4
+cpchan 2 00 09 0F0094E7E11A0000000002 1 9 F 2 0 1AE1E794 0
+cpchan 2 00 09 100094E7E11A0000000002 0
+cpchan 2 01 09 000094E7E11A0000000002 0
+cpchan 2 01 00 010094E7E11A0000000002 0
+cpchan 2 01 FF 010094E7E11A0000000002 0
+cpchan 2 01 FE 010094E7E11A0000000002 1 FE 1 2 1 1AE1E794 0
+cpchan 2 11 46 030094E7E11AD4322E1B03AA 1 46 3 3 1 1AE1E794 1B2E32D4
+cpchan 2 01 09 010094E7E11AD4322E1B 0

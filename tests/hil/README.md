@@ -127,6 +127,7 @@ skips (kind `opt_in`) and names the three ways to give it. `tests/hil/hil_config
 | `--t3-broadcast-tg` | a talkgroup the site takes broadcast calls to (`test_t3_broadcast`) |
 | `--t3-call-cmd` | a shell command (run with `shell=True`) that has another radio on the site make one group call to `--t3-tg` with speech (`test_t3_follow_speech`); it returns once the call is asked for |
 | `--t3-cease-cmd` | a shell command (run with `shell=True`) that has the site end the radio's over on `--t3-tg` with a reverse channel cease (`test_t3_cease`); it returns once that is asked for |
+| `--cp-rx-mhz` / `--cp-cc` | a Capacity Plus repeater on the air at the rig, its output and color code (`test_capplus`; receive only) |
 | `--tx-mhz` | the frequencies the rig may transmit on, comma separated (a TOML list in the file) |
 | `--microphone` | an ALSA capture device (`arecord -D`) whose microphone is at the radio's speaker: the speaker tests ([Speaker tests](#speaker-tests)) |
 | `--mic-processed` | `1` when that microphone has processing of its own (a headset's noise suppression): the speaker tests check tone starts only ([Speaker tests](#speaker-tests)) |

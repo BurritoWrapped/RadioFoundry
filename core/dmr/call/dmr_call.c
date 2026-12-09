@@ -1110,7 +1110,55 @@ static void rx_pi_header(const dmr_burst_t *b, uint32_t now)
 	s.dirty = true;
 }
 
+// A MOTOTRBO voice LC in the standard layout, in place (dmr-voice.md 1, capacity-plus.md 3.6), on every channel:
+// conventional and IP Site Connect repeaters send the restricted access forms (FLCO 0x20, 0x23) too. FID 0x10 only:
+// FLCO 0x04 and 0x07 are talker alias octets in FID 0's. The call set-up forms (0x04, 0x07) are taken only from a
+// voice LC header or terminator, never from an embedded LC, where no capture shows them. They carry the new Rest
+// Channel in octet 6 and leave octets 3-4 (group) or 3 (private) unexplained; IDs are 8 (talkgroup) and 16 bits.
+// True: lc changed
+static bool mototrbo_lc(uint8_t lc[DMR_LC_BYTES], bool header)
+{
+	if (lc[1] != 0x10) {
+		return false;
+	}
+	switch (lc[0] & 0x3F) {
+	case 0x04:
+		if (!header) {
+			return false;
+		}
+		lc[3] = lc[4] = 0;
+		lc[6] = 0;
+		lc[0] = (uint8_t)((lc[0] & 0x80) | DMR_FLCO_GROUP_VOICE);
+		return true;
+	case 0x07:
+		if (!header) {
+			return false;
+		}
+		lc[3] = 0;
+		lc[6] = 0;
+		lc[0] = (uint8_t)((lc[0] & 0x80) | DMR_FLCO_UNIT_VOICE);
+		return true;
+	case 0x20:
+	case 0x23:
+		lc[0] &= (uint8_t)~0x20u;
+		return true;
+	default:
+		return false;
+	}
+}
+
+static bool rx_header_lc_take(const dmr_burst_t *b, uint8_t mask, uint8_t lc[DMR_LC_BYTES]);
+
 static bool rx_header_lc(const dmr_burst_t *b, uint8_t mask, uint8_t lc[DMR_LC_BYTES])
+{
+	if (!rx_header_lc_take(b, mask, lc)) {
+		return false;
+	}
+	(void)mototrbo_lc(lc, true);
+	return true;
+}
+
+static bool rx_header_lc_take(const dmr_burst_t *b, uint8_t mask, uint8_t lc[DMR_LC_BYTES])
 {
 	// The LC from the burst's own info bits (the modem's LC buffer may still hold the previous call, gotcha 1.4)
 	bool full = b->len >= DMR_LC_FULL_BYTES;
@@ -1170,6 +1218,13 @@ static void rx_burst(const dmr_burst_t *b, uint32_t now, uint32_t slot)
 	}
 	if (s.rx_tap && s.rx_tap(b, now, s.rx_tap_ctx))
 		return;
+	// A voice burst's embedded LC in the standard layout, for the late entry and a new talker (a copy: b is the modem's)
+	dmr_burst_t mb;
+	if (b->kind == DMR_BURST_VOICE && b->lc_valid && b->lc[1] == 0x10) {
+		mb = *b;
+		if (mototrbo_lc(mb.lc, false))
+			b = &mb;
+	}
 	bool slot_known = ts_known(b);
 
 	if (slot_known && b->sync != DMR_SYNC_MS) {

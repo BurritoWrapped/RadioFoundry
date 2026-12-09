@@ -594,6 +594,10 @@ typedef struct {
 	uint8_t t3_send_burst[1 + T3_UDT_BLOCKS_MAX][T3_CSBK_BYTES];
 	uint32_t t3_now;		// the clock at the last t3_tick (for the data service's start, which has none)
 #endif
+#if CONFIG_DMR_CAPPLUS
+	// A Capacity Plus system (radio_capplus.h): the engine drives the channel the radio is on, receive only
+	bool cp_pending;		// a Capacity Plus channel was selected: start its system at the next cp_tick
+#endif
 #if CONFIG_DMR_ROAMING
 	roam_t roam;
 	uint8_t roam_zones[SETTINGS_ROAM_ZONE_BYTES];	// the roaming zones (settings_t.roam_zones)

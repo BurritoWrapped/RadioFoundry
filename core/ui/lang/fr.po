@@ -5023,6 +5023,11 @@ msgid "Registration refused"
 msgstr "Enregistrement refusé"
 
 #: core/ui/ui_screens.c
+msgctxt "DENY_WHY_TRBO_RX_ONLY"
+msgid "This system is receive only"
+msgstr "Ce système est en réception seule"
+
+#: core/ui/ui_screens.c
 msgctxt "DENY_WHY_TRUNK_UNMAPPED"
 msgid "Unknown channel "
 msgstr "Canal inconnu "
@@ -5153,6 +5158,11 @@ msgid "Fallback"
 msgstr "Secours"
 
 #: core/ui/ui_screens.c
+msgctxt "TRUNK_STATE_RESTRICTED"
+msgid "Restricted access"
+msgstr "Accès restreint"
+
+#: core/ui/ui_screens.c
 msgctxt "TRUNK_STATE_OTHER_SYSTEM"
 msgid "Other system"
 msgstr "Autre système"
@@ -5198,6 +5208,21 @@ msgid "System"
 msgstr "Système"
 
 #: core/ui/ui_screens.c
+msgctxt "CAPPLUS_STATE_NO_SYSTEM"
+msgid "No system"
+msgstr "Aucun système"
+
+#: core/ui/ui_screens.c
+msgctxt "CAPPLUS_STATE_REST_CHANNEL"
+msgid "Rest Channel"
+msgstr "Canal de repos"
+
+#: core/ui/ui_screens.c
+msgctxt "CAPPLUS_CHIP_CALLER"
+msgid "From "
+msgstr "De "
+
+#: core/ui/ui_screens.c
 msgctxt "HOME_CHIP_ROAM_LOCK"
 msgid "Lock"
 msgstr "Verr"
@@ -5221,6 +5246,16 @@ msgstr "DMon"
 msgctxt "HOME_CHIP_PRIVACY"
 msgid "Priv"
 msgstr "Priv"
+
+#: core/ui/ui_screens.c
+msgctxt "TRUNK_FIX_ACCEPT_BAD_CRC"
+msgid "Turn on Accept Invalid CRC"
+msgstr "Activer Accepter CRC invalide"
+
+#: core/ui/ui_screens.c
+msgctxt "TRUNK_WHY_RESTRICTED"
+msgid "Control messages fail checks"
+msgstr "Messages de contrôle invalides"
 
 #: core/ui/ui_screens.c
 msgctxt "TRUNK_OTHER_KIND"
@@ -5276,6 +5311,36 @@ msgstr ", catégorie A seule"
 msgctxt "TRUNK_OTHER_CAT_B"
 msgid ", category B only"
 msgstr ", catégorie B seule"
+
+#: core/ui/ui_screens.c
+msgctxt "CAPPLUS_OTHER_TIER3"
+msgid "Heard a Tier III system"
+msgstr "Système Tier III entendu"
+
+#: core/ui/ui_screens.c
+msgctxt "CAPPLUS_OTHER_CONNECT_PLUS"
+msgid "Heard a Connect Plus system"
+msgstr "Système Connect Plus entendu"
+
+#: core/ui/ui_screens.c
+msgctxt "CAPPLUS_OTHER_CAPMAX"
+msgid "Heard a Capacity Max system"
+msgstr "Système Capacity Max entendu"
+
+#: core/ui/ui_screens.c
+msgctxt "CAPPLUS_OTHER_CAPPLUS"
+msgid "Heard a Capacity Plus system"
+msgstr "Système Capacity Plus entendu"
+
+#: core/ui/ui_screens.c
+msgctxt "CAPPLUS_OTHER_NETWORK"
+msgid "Heard Connect Plus network "
+msgstr "Réseau Connect Plus entendu : "
+
+#: core/ui/ui_screens.c
+msgctxt "CAPPLUS_UNMAPPED_RPT"
+msgid "Missing repeater "
+msgstr "Relais manquant "
 
 #: core/ui/ui_screens.c
 msgctxt "CALL_BODY_PRIVATE_ID"

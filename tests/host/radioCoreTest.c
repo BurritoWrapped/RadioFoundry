@@ -48,6 +48,12 @@
 #include "dmr/trunk/t3_pdu.h"
 #include "dmr/trunk/t3_sys.h"
 #endif
+#if CONFIG_DMR_CAPPLUS
+#include "radio/radio_capplus.h"
+#include "codeplug/codeplug_tag.h"
+#include "codeplug/codeplug_records.h"
+#include "codeplug/codeplug_modes.h"
+#endif
 #include "fuzz.h"
 #include "position/position.h"
 #include "radio/beep.h"
@@ -567,6 +573,7 @@ static const contact_t contacts[] = {
 	{ "Main Ops", 201, CONTACT_GROUP, 0 },
 	{ "Joe", 9991234, CONTACT_PRIVATE, 0 },
 	{ "Local", 9, CONTACT_GROUP, 0 },
+	{ "Cap TG 3", 3, CONTACT_GROUP, 0 },	// a Capacity Plus talkgroup (test_capplus)
 };
 uint32_t codeplug_dmr_id(void) { return own_dmr_id; }
 
@@ -9992,6 +9999,341 @@ static void air_step(void)
 }
 #endif
 
+#if CONFIG_DMR_CAPPLUS
+// ---- Capacity Plus (docs/spec/capacity-plus.md 4): a site on the sim, repeater 1 on CP_RPT1_HZ and 2 on CP_RPT2_HZ,
+// color code 1; channel 4 a Capacity Plus channel on it whose contact is talkgroup 3 ----
+#define CP_RPT1_HZ	451012500u
+#define CP_RPT2_HZ	452012500u
+
+static void cp_put32(uint8_t *p, uint32_t v)
+{
+	p[0] = (uint8_t)v;
+	p[1] = (uint8_t)(v >> 8);
+	p[2] = (uint8_t)(v >> 16);
+	p[3] = (uint8_t)(v >> 24);
+}
+
+// System 0 (mototrbo-trunked-codeplug.md 1, 2): no block, two trunked repeaters; channel 4's tag names system sys
+static void cp_codeplug(uint8_t sys)
+{
+	uint8_t rec[CODEPLUG_SYS_HDR] = { CODEPLUG_SYSTYPE_DMR_CAPPLUS, 0, CODEPLUG_SHARE_WHOLE };
+	memcpy(&rec[12], "Metro", 5);
+	kv_t3_set(CODEPLUG_KEY_SYSTEM, rec, sizeof rec);
+	for (uint8_t r = 0; r < 2; r++) {
+		uint8_t e[CODEPLUG_SYS_ENTRY_HDR + 11] = { 0, CODEPLUG_ENTRY_CHANNEL, 0, CODEPLUG_ENTRY_CONTROL };
+		uint32_t hz = r == 0 ? CP_RPT1_HZ : CP_RPT2_HZ;
+		e[CODEPLUG_SYS_ENTRY_HDR] = (uint8_t)(r + 1u);		// repeater number
+		cp_put32(&e[CODEPLUG_SYS_ENTRY_HDR + 2], hz);
+		cp_put32(&e[CODEPLUG_SYS_ENTRY_HDR + 6], hz + 5000000u);
+		e[CODEPLUG_SYS_ENTRY_HDR + 10] = 1;			// color code
+		kv_t3_set((uint16_t)(CODEPLUG_KEY_SYS_CHAN + r), e, sizeof e);
+	}
+	uint16_t check = codeplug_name_check(chans[4].name);
+	// The transmit bit set: a Capacity Plus channel never transmits whatever its tag says
+	uint8_t tag[] = { CODEPLUG_KIND_DMR_CAPPLUS, sys, (uint8_t)check, (uint8_t)(check >> 8), CODEPLUG_TAG_TX };
+	kv_t3_set(CODEPLUG_KEY_CH_TAG + 3, tag, sizeof tag);
+}
+
+static void cp_hex(const char *hex, uint8_t *out, unsigned n)
+{
+	for (unsigned i = 0; i < n; i++, hex += 3) {
+		char b[3] = { hex[0], hex[1], 0 };
+		out[i] = (uint8_t)strtoul(b, NULL, 16);
+	}
+}
+
+// A CSBK of the spec's vectors (7.1), on slot ts of the repeater the radio is tuned to
+static void cp_csbk_rx(const char *hex, int8_t ts)
+{
+	dmr_burst_t b;
+	memset(&b, 0, sizeof(b));
+	b.kind = DMR_BURST_CSBK;
+	b.sync = DMR_SYNC_BS;
+	b.ts = ts;
+	b.cc = 1;
+	b.crc_ok = true;
+	b.in_step = true;
+	b.len = 12;
+	cp_hex(hex, b.payload, 12);
+	sim_rx(&b);
+}
+
+// A voice call on slot ts: a call set-up header with FID 0x10 (FLCO 0x04, talkgroup tg, new Rest LSN 1, source src;
+// capacity-plus.md 3.6), then superframes whose embedded LC is the standard group LC with FID 0x10
+static void cp_call_rx(int8_t ts, uint8_t tg, uint16_t src, int superframes)
+{
+	uint8_t hdr[9] = { 0x04, 0x10, 0x00, 0x00, 0x00, tg, 0x01, (uint8_t)(src >> 8), (uint8_t)src };
+	uint8_t emb[9] = { 0x00, 0x10, 0x00, 0x00, 0x00, tg, 0x00, (uint8_t)(src >> 8), (uint8_t)src };
+	for (int h = 0; h < 3; h++) {
+		dmr_burst_t b;
+		memset(&b, 0, sizeof(b));
+		b.kind = DMR_BURST_VOICE_LC_HEADER;
+		b.sync = DMR_SYNC_BS;
+		b.ts = ts;
+		b.cc = 1;
+		b.crc_ok = true;
+		b.in_step = true;
+		b.len = 12;
+		dmr_lc_encode_full(hdr, DMR_RS_MASK_VOICE_HEADER, b.payload);
+		sim_rx(&b);
+		run(60);
+	}
+	for (int sf = 0; sf < superframes; sf++) {
+		for (int i = 0; i < 6; i++) {
+			dmr_burst_t b;
+			memset(&b, 0, sizeof(b));
+			b.kind = DMR_BURST_VOICE;
+			b.voice_index = (uint8_t)i;
+			b.sync = i == 0 ? DMR_SYNC_BS : DMR_SYNC_NONE;
+			b.ts = ts;
+			b.cc = 1;
+			b.crc_ok = true;
+			b.in_step = true;
+			b.len = 27;
+			for (int f = 0; f < 3; f++) {
+				memcpy(&b.payload[f * 9], dmr_ambe_silence, 9);
+			}
+			if (i == 5) {
+				b.lc_valid = true;
+				memcpy(b.lc, emb, 9);
+			}
+			sim_rx(&b);
+			run(60);
+		}
+	}
+}
+
+// Select the Capacity Plus channel: the engine hunts from repeater 1, a System Status there (V1: Rest LSN 1) camps it.
+// Then V5 (Rest LSN 1, talkgroup 3 on LSN 2) follows the call to repeater 1 slot 2, where it plays with its MOTOTRBO
+// header; with the slot quiet the radio goes back to the Rest Channel. PTT is refused throughout, nothing keys
+static void test_capplus(void)
+{
+	const radio_dmr_view_t *d = &sm.view.dmr;
+	dmr_start(true);
+	chans[4].contact = 4;		// talkgroup 3
+	chans[4].listen_list = 0;
+	chans[4].rx_only = true;	// the base record of a channel of a kind (channel-modes.md 2.3)
+	cp_codeplug(0);
+	reload_channel();
+	CHECK(sm.view.ch.kind == CODEPLUG_KIND_DMR_CAPPLUS && radio_cp_on() && sm.view.cp.on && sm.view.cp.sys == 1);
+	CHECK(sm.view.cp.state == CP_HUNT && hw.rx_hz == CP_RPT1_HZ && sm.view.ch.color_code == 1);
+	CHECK(sim.cfg.repeater);	// through the repeaters, both slots to the tap
+
+	cp_csbk_rx("BE 10 C1 00 00 00 00 00 00 00 35 7D", 1);	// V1
+	run(60);
+	radio_cp_view_t x;
+	radio_cp_view(&x);
+	CHECK(sm.view.cp.state == CP_CAMPED && sm.view.cp.rest_lsn == 1 && x.confirmed && x.rpt == 1 && x.slot == 0);
+	CHECK(hw.rx_hz == CP_RPT1_HZ && sm.view.ch.timeslot == 1 && d->ts == 1);
+	CHECK(x.st.status >= 1 && x.taken >= 1);		// the system's CSBKs stay away from the stack
+
+	// PTT on the Rest Channel: refused, the reason a Capacity Plus one
+	int tx = hw.tx_calls;
+	unsigned air = sim.air_count;
+	req(RREQ_PTT, 1);
+	CHECK(sm.view.state == RS_TX_DENIED && sm.view.tx_deny == TXDENY_TRUNK && hw.tx_calls == tx);
+	req(RREQ_PTT, 0);
+	run(60);
+
+	// V5: the call of interest on LSN 2, repeater 1 slot 2
+	cp_csbk_rx("BE 10 E1 40 03 00 00 00 00 00 5D 19", 2);
+	run(60);
+	radio_cp_view(&x);
+	CHECK(sm.view.cp.state == CP_FOLLOW && sm.view.cp.call_group && sm.view.cp.call_dst == 3);
+	CHECK(x.rpt == 1 && x.slot == 2 && hw.rx_hz == CP_RPT1_HZ && sm.view.ch.timeslot == 2 && d->ts == 2);
+	CHECK(d->hear_all);		// the engine chose the call: it plays whatever the channel's list
+	cp_call_rx(2, 3, 0x1234, 1);
+	CHECK(sm.view.state == RS_RX && d->state == RDMR_RX && d->call.group && d->call.dst == 3 && d->call.src == 0x1234);
+	CHECK(!d->late_entry);	// taken from its FLCO 0x04 header, not only from the embedded LC
+	CHECK(sm.view.cp.call_src == 0x1234);
+	req(RREQ_PTT, 1);			// in the call: refused the same
+	CHECK(sm.view.tx_deny == TXDENY_TRUNK && hw.tx_calls == tx);
+	req(RREQ_PTT, 0);
+
+	// The slot goes quiet: back to the Rest Channel, both slots, the stack on LSN 1's slot
+	run(CP_INACTIVE_MS + 200);
+	radio_cp_view(&x);
+	CHECK(sm.view.cp.state == CP_CAMPED && x.slot == 0 && hw.rx_hz == CP_RPT1_HZ && sm.view.ch.timeslot == 1);
+	CHECK(x.st.followed == 1 && x.st.returns == 1 && !d->hear_all);
+	CHECK(sim.air_count == air && hw.tx_calls == tx);	// nothing ever went out
+
+	// A repeater the system names that the codeplug doesn't have: shown for a while, the radio stays
+	cp_csbk_rx("BE 10 EA 80 66 80 6A 00 00 00 F2 13", 2);	// V8: Rest LSN 10 (repeater 5)
+	run(60);
+	CHECK(sm.view.cp.unmapped == 5 && sm.view.cp.state == CP_CAMPED && hw.rx_hz == CP_RPT1_HZ);
+	run(RADIO_CP_UNMAPPED_MS + 100);
+	CHECK(sm.view.cp.unmapped == 0);
+
+	// Another channel: the system goes, the tap with it
+	req(RREQ_ZONE_POS, 0);
+	run(50);
+	CHECK(!radio_cp_on() && sm.view.cp.sys == 0 && !sm.view.cp.on);
+
+	// A tag naming a system the codeplug doesn't have: unavailable, nothing runs, PTT refused on the record's frequency
+	cp_codeplug(5);
+	reload_channel();
+	CHECK(sm.view.cp.sys == 6 && sm.view.cp.unavail && !radio_cp_on() && hw.rx_hz == 438500000);
+	req(RREQ_PTT, 1);
+	CHECK(sm.view.tx_deny == TXDENY_TRUNK && hw.tx_calls == tx);
+	req(RREQ_PTT, 0);
+	run(50);
+
+	// A plain channel again
+	kv_t3_clear();
+	chans[4].contact = 1;
+	chans[4].listen_list = 1;
+	chans[4].rx_only = false;
+	reload_channel();
+	CHECK(sm.view.cp.sys == 0 && sm.view.ch.kind == CODEPLUG_KIND_NONE);
+}
+
+// ---- Connect Plus (docs/spec/connect-plus.md 4), the same channel kind: Network ID 141, site 9, LCN 1 the control
+// channel repeater on CP_RPT1_HZ and LCN 2 a traffic repeater on CP_RPT2_HZ, color code 1; channel 4 on it, its
+// contact talkgroup 3 ----
+#define CNP_SLC_141_9	0xA08D090u	// SLCO 10, Network ID 141, site 9 (connect-plus.md 8.2 V9)
+
+static void cnp_codeplug(void)
+{
+	uint8_t rec[CODEPLUG_SYS_HDR + 8] = { CODEPLUG_SYSTYPE_DMR_CAPPLUS, 0, CODEPLUG_SHARE_WHOLE };
+	memcpy(&rec[12], "Network", 7);
+	rec[CODEPLUG_SYS_HDR] = RADIO_CP_KIND_CNP;
+	rec[CODEPLUG_SYS_HDR + 6] = 141;		// the Network ID, little endian
+	kv_t3_set(CODEPLUG_KEY_SYSTEM, rec, sizeof rec);
+	for (uint8_t r = 0; r < 2; r++) {
+		uint8_t e[CODEPLUG_SYS_ENTRY_HDR + 11] = { 0, CODEPLUG_ENTRY_CHANNEL, 9, r == 0 ? CODEPLUG_ENTRY_CONTROL : 0 };
+		uint32_t hz = r == 0 ? CP_RPT1_HZ : CP_RPT2_HZ;
+		e[CODEPLUG_SYS_ENTRY_HDR] = (uint8_t)(r + 1u);		// LCN
+		cp_put32(&e[CODEPLUG_SYS_ENTRY_HDR + 2], hz);
+		e[CODEPLUG_SYS_ENTRY_HDR + 10] = 1;			// color code
+		kv_t3_set((uint16_t)(CODEPLUG_KEY_SYS_CHAN + r), e, sizeof e);
+	}
+	uint16_t check = codeplug_name_check(chans[4].name);
+	uint8_t tag[] = { CODEPLUG_KIND_DMR_CAPPLUS, 0, (uint8_t)check, (uint8_t)(check >> 8), CODEPLUG_TAG_TX };
+	kv_t3_set(CODEPLUG_KEY_CH_TAG + 3, tag, sizeof tag);
+}
+
+// A voice grant (connect-plus.md 3.3) with its CRC, on slot ts of the repeater the radio is tuned to
+static void cnp_grant_rx(uint32_t src, uint32_t tg, uint8_t lcn, uint8_t slot, int8_t ts)
+{
+	char hex[40];
+	uint8_t d[12] = { 0x83, 0x06, (uint8_t)(src >> 16), (uint8_t)(src >> 8), (uint8_t)src, (uint8_t)(tg >> 16),
+			  (uint8_t)(tg >> 8), (uint8_t)tg, (uint8_t)((lcn << 4) | ((slot - 1u) << 3)), 0x02 };
+	uint16_t crc = dmr_crc_ccitt(d, 10) ^ DMR_CRC_MASK_CSBK;
+	d[10] = (uint8_t)(crc >> 8);
+	d[11] = (uint8_t)crc;
+	for (int i = 0; i < 12; i++) {
+		snprintf(&hex[i * 3], 4, "%02X ", d[i]);
+	}
+	cp_csbk_rx(hex, ts);
+}
+
+// Select the channel: the engine hunts the control channel repeater, two SLCO 10 words camp it, a grant for talkgroup
+// 3 on LCN 2 slot 2 retunes there and the call plays; after the terminator and the hang time the radio is back on the
+// control channel. The screen says "Control channel"; PTT is refused throughout, nothing keys
+static void test_connect_plus(void)
+{
+	const radio_dmr_view_t *d = &sm.view.dmr;
+	dmr_start(true);
+	chans[4].contact = 4;		// talkgroup 3
+	chans[4].listen_list = 0;
+	chans[4].rx_only = true;
+	cnp_codeplug();
+	reload_channel();
+	CHECK(radio_cp_on() && sm.view.cp.kind == RADIO_CP_KIND_CNP && sm.view.cp.state == TRBO_HUNT);
+	CHECK(hw.rx_hz == CP_RPT1_HZ && sm.view.ch.color_code == 1);
+
+	sim_short_lc(CNP_SLC_141_9, dmrShortLcCrc8(CNP_SLC_141_9));
+	run(60);
+	CHECK(sm.view.cp.state == TRBO_HUNT);	// one word confirms nothing
+	sim_short_lc(CNP_SLC_141_9, dmrShortLcCrc8(CNP_SLC_141_9));
+	run(60);
+	radio_cp_view_t x;
+	radio_cp_view(&x);
+	CHECK(sm.view.cp.state == TRBO_CAMPED && x.confirmed && x.ctl_lcn == 1 && x.ctl_slot == 0 && x.network == 141);
+	CHECK(x.site == 9 && hw.rx_hz == CP_RPT1_HZ);
+	// The control slot from its CSBKs: a neighbor list on slot 1 (connect-plus.md 8.1 V3)
+	cp_csbk_rx("81 06 01 07 2B 39 1F 00 00 08 C9 4D", 1);
+	run(60);
+	radio_cp_view(&x);
+	CHECK(x.ctl_slot == 1 && x.slot == 1 && sm.view.ch.timeslot == 1 && x.taken >= 1);
+
+	int tx = hw.tx_calls;
+	unsigned air = sim.air_count;
+	req(RREQ_PTT, 1);
+	CHECK(sm.view.state == RS_TX_DENIED && sm.view.tx_deny == TXDENY_TRUNK && hw.tx_calls == tx);
+	req(RREQ_PTT, 0);
+	run(60);
+
+	// A grant for a talkgroup not listened to: noted, the radio stays
+	cnp_grant_rx(100, 77, 2, 2, 1);
+	run(60);
+	radio_cp_view(&x);
+	CHECK(sm.view.cp.state == TRBO_CAMPED && x.grant.dst == 77 && hw.rx_hz == CP_RPT1_HZ);
+
+	// Talkgroup 3 on LCN 2 slot 2: the traffic repeater, its slot
+	cnp_grant_rx(4660, 3, 2, 2, 1);
+	run(60);
+	radio_cp_view(&x);
+	CHECK(sm.view.cp.state == TRBO_FOLLOW && sm.view.cp.call_group && sm.view.cp.call_dst == 3);
+	CHECK(x.rpt == 2 && x.slot == 2 && hw.rx_hz == CP_RPT2_HZ && sm.view.ch.timeslot == 2 && d->ts == 2);
+	CHECK(d->hear_all);
+	// The call, a standard group LC (connect-plus.md 3.10), then its terminator
+	cp_call_rx(2, 3, 0x1234, 2);
+	CHECK(sm.view.state == RS_RX && d->call.group && d->call.dst == 3 && sm.view.cp.call_src == 0x1234);
+	req(RREQ_PTT, 1);
+	CHECK(sm.view.tx_deny == TXDENY_TRUNK && hw.tx_calls == tx);
+	req(RREQ_PTT, 0);
+	{
+		dmr_burst_t b;
+		memset(&b, 0, sizeof(b));
+		b.kind = DMR_BURST_TERMINATOR_LC;
+		b.sync = DMR_SYNC_BS;
+		b.ts = 2;
+		b.cc = 1;
+		b.crc_ok = true;
+		b.in_step = true;
+		b.len = 12;
+		const uint8_t lc[9] = { 0x00, 0x00, 0x00, 0x00, 0x00, 3, 0x00, 0x12, 0x34 };
+		dmr_lc_encode_full(lc, DMR_RS_MASK_TERMINATOR, b.payload);
+		sim_rx(&b);
+	}
+	// The hang time: idle bursts with sync on the slot keep the radio there until it ends
+	for (uint32_t t = 0; t < CNP_HANG_MS - 300u; t += 60) {
+		dmr_burst_t b;
+		memset(&b, 0, sizeof(b));
+		b.kind = DMR_BURST_IDLE;
+		b.sync = DMR_SYNC_BS;
+		b.ts = 2;
+		b.cc = 1;
+		b.in_step = true;
+		sim_rx(&b);
+		run(60);
+	}
+	CHECK(sm.view.cp.state == TRBO_FOLLOW && hw.rx_hz == CP_RPT2_HZ);
+	run(600);
+	radio_cp_view(&x);
+	CHECK(sm.view.cp.state == TRBO_CAMPED && hw.rx_hz == CP_RPT1_HZ && sm.view.ch.timeslot == 1 && x.slot == 1);
+	CHECK(x.st.followed == 1 && x.st.returns == 1 && !d->hear_all);
+	CHECK(sim.air_count == air && hw.tx_calls == tx);
+	// The repeated grant of the call just left: not followed again (connect-plus.md 4.4)
+	cnp_grant_rx(4660, 3, 2, 2, 1);
+	run(60);
+	radio_cp_view(&x);
+	CHECK(sm.view.cp.state == TRBO_CAMPED && x.held == 1);
+
+	// The control channel goes silent: the hunt, the lost control channel first
+	run(CNP_LOSS_MS + 200);
+	CHECK(sm.view.cp.state == TRBO_HUNT && hw.rx_hz == CP_RPT1_HZ);
+
+	kv_t3_clear();
+	chans[4].contact = 1;
+	chans[4].listen_list = 1;
+	chans[4].rx_only = false;
+	reload_channel();
+	CHECK(sm.view.cp.sys == 0 && !radio_cp_on());
+}
+#endif
+
 #if CONFIG_DMR_TRUNK_TX
 // A Tier III site on the sim: TS1 of 450.0125 is the TSCC (C_ALOHA, no registration asked), LCN 1 is that carrier
 #define T3_OWN		2345679u
@@ -10854,6 +11196,7 @@ static void test_t3_dial(void)
 }
 #endif
 
+
 // A selective clear on a payload slot of the TSCC's own carrier (6.6.2.3.2.7): the P_ACKU goes out on that slot before
 // the radio returns, and once back on the TSCC the radio ignores the clear's repeats on the payload slot
 static void test_t3_clear_slot(void)
@@ -11294,6 +11637,62 @@ static void test_t3_other_kind(void)
 	req(RREQ_PTT, 0);
 	run(T3_OTHER_MS + 500);
 	CHECK(radio_t3v.other_fid == 0);
+	req(RREQ_T3, RADIO_T3_STOP);
+	run(100);
+	sim.repeater = false;
+}
+
+// A Capacity Max system with restricted access, Accept invalid CRC off (capacity-max.md 7): every CSBK fails its CRC
+// while the CACH's C_SYS_Parms names the system. The view gives the RAS hint, and the radio never transmits there: a
+// Capacity Max system is receive only, whatever its transmit side says
+static void test_t3_capmax_ras(void)
+{
+	dmr_start(true);
+	sim.repeater = true;
+	radio_t3_setup_t *s = radio_t3_staged();
+	radio_t3_reset(s);
+	s->cfg.own_id = T3_OWN;
+	s->cfg.auth.model = T3_MODEL_SMALL;
+	s->cfg.auth.net = 5;
+	s->cfg.auth.category = T3_PAR_A;
+	s->cfg.opts = T3_OPT_PRIVATE | T3_OPT_CAPMAX;
+	s->cc = 2;
+	s->cfg.ctrl[0] = (t3_chan_t){ .lcn = 1, .rx_hz = T3_RX_HZ, .tx_hz = T3_TX_HZ, .cc = 2 };
+	s->cfg.nctrl = 1;
+	s->chans[0] = s->cfg.ctrl[0];
+	s->nchans = 1;
+	s->cfg.tg[0] = (t3_tg_t){ T3_TG, T3_TG_LISTEN | T3_TG_TALK };
+	s->cfg.ntg = 1;
+	radio_t3_fix(s);
+	req(RREQ_T3, RADIO_T3_START);
+	t3_csbk_t p = { .lb = true, .op = T3_OP_C_ALOHA };
+	p.u.aloha.syscode = t3_code();
+	p.u.aloha.reg = true;
+	t3_sysparms_t sp = { true, T3_MODEL_SMALL, (uint16_t)((t3_code() >> 2) & 0xFFFu), true, 0 };
+	uint32_t w = t3_sysparms_build(&sp);
+	for (int i = 0; i < 25; i++) {
+		uint8_t d[T3_CSBK_BYTES];
+		t3_csbk_build(&p, T3_CRC_MASK_CSBK, d);
+		d[11] ^= 0x5Au;		// a keyed check: the content right, the standard CRC failing
+		t3_data_rx(DMR_BURST_CSBK, d, 1);
+		if (i % 2 == 0) {
+			sim_short_lc(w, dmrShortLcCrc8(w));
+		}
+		run(60);
+	}
+	radio_sm_t3_brief(&sm);
+	CHECK(radio_t3v.state == T3_HUNT && radio_t3v.capmax && radio_t3v.ras && sm.view.t3.ras &&
+	      radio_t3v.crc_taken == 0);
+	int keyed = hw.tx_calls;
+	unsigned air = sim.air_count;
+	req(RREQ_PTT, 1);
+	run(300);
+	CHECK(sm.view.state == RS_TX_DENIED && sm.view.tx_deny == TXDENY_TRUNK && hw.tx_calls == keyed &&
+	      sim.air_count == air);
+	req(RREQ_PTT, 0);
+	run(T3_OTHER_MS + 500);
+	radio_sm_t3_brief(&sm);
+	CHECK(!radio_t3v.ras && !sm.view.t3.ras);
 	req(RREQ_T3, RADIO_T3_STOP);
 	run(100);
 	sim.repeater = false;
@@ -12407,6 +12806,10 @@ int main(void)
 	test_fm_rssi_raw();
 	test_dmr_tx();
 	test_dmr_tx_end();
+#if CONFIG_DMR_CAPPLUS
+	test_capplus();
+	test_connect_plus();
+#endif
 #if CONFIG_DMR_TRUNK_TX
 	test_t3_at();
 	test_t3_talk();
@@ -12446,6 +12849,7 @@ int main(void)
 	test_t3_system_late();
 	test_t3_other_system();
 	test_t3_other_kind();
+	test_t3_capmax_ras();
 	test_t3_fallback();
 	test_t3_follow_all();
 	test_t3_learn_syscode();

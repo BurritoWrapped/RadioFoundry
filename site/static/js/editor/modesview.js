@@ -112,16 +112,18 @@ const HOLD = { get: (r) => r, put: (r, k, v) => (r[k] = v) };
 
 // restricted(r, value): whether the radio never transmits on the system as the form stands; the field is hidden then
 export function systemOwnIdField(mod, t, restricted = () => false) {
-	const spec = { type: "int", min: mod.ownIdMax == null ? 0 : 1, max: mod.ownIdMax ?? 0xFFFFFFFF };
+	// the module's limit may depend on the system's fields (mod.ownIdMax(fields))
+	const max = typeof mod.ownIdMax === "function" ? (r) => mod.ownIdMax(r.fields ?? {}) : mod.ownIdMax ?? 0xFFFFFFFF;
+	const spec = { type: "int", min: mod.ownIdMax == null ? 0 : 1, max };
 	return {
 		key: "ownId", label: t("editor.modes.own_id"), type: "text",
 		format: (v) => (v ? String(v) : ""),
 		parse: (r, k, v) => {
-			const res = parseSpec(spec, v, t);
+			const res = parseSpec(spec, v, t, r);
 			if (res.error) return res.error;
 			r.ownId = res.value;
 		},
-		help: t("editor.modes.own_id_help"), disabled: (r) => !r.tx, show: (r, value) => !restricted(r, value),
+		help: t("editor.modes.own_id_help"), disabled: (r) => !r.tx && !mod.ownIdListen, show: (r, value) => !restricted(r, value),
 	};
 }
 

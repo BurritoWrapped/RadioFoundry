@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 The RadioFoundry Authors
-// The UI's view of trunked channels (docs/spec/dmr-trunking-codeplug.md 4): which system a channel uses, the system's name
-// and whether it is set up. The radio core starts and leaves systems as channels are selected
+// The UI's view of trunked channels (docs/spec/dmr-trunking-codeplug.md 4, mototrbo-trunked-codeplug.md 3): which system
+// a channel uses, the system's name and whether it is set up. The radio core starts and leaves systems as channels are
+// selected
 #include <string.h>
 #include "config.h"
 #include "ui/ui_svc.h"
 #include "radio/radio.h"
 #include "radio/radio_trunk.h"
+#include "radio/radio_capplus.h"
 #include "codeplug/codeplug_modes.h"
 #include "ui/fmt.h"
 
@@ -89,5 +91,12 @@ bool ui_svc_t3_cli(uint32_t gw, char *out, size_t len)
 	(void)len;
 	return false;
 #endif
+}
+#endif
+
+#if CONFIG_DMR_CAPPLUS
+bool ui_svc_cp_name(uint8_t n, char *name)
+{
+	return radio_cp_name(n, name);
 }
 #endif

@@ -64,7 +64,8 @@ void debuglink_start(void);
 	X(P25_TRUNK, 37, "p25_trunk")	/* a trunked P25 channel's follower: system, channels, call followed, counters (the same file) */ \
 	X(NXDN, 38, "nxdn")		/* NXDN on the channel: the call, settings, the provider's fit, engine counters (debuglink_view_nxdn.c) */ \
 	X(POWER, 39, "power")		/* the power levels' drives and the DMR PA key-up (were in DL_VIEW_CORE until view version 6) */ \
-	X(DMRIP, 40, "dmrip")		/* the debug link over the air: its counters and the detour (debuglink_dmrip.c) */
+	X(DMRIP, 40, "dmrip")		/* the debug link over the air: its counters and the detour (debuglink_dmrip.c) */ \
+	X(CAPPLUS, 41, "capplus")	/* a Capacity Plus channel's engine: Rest Channel, repeater, call, counters (debuglink_view_capplus.c) */
 
 typedef enum {
 #define DL_VIEW_ID(id, n, name)	DL_VIEW_##id = (n),
@@ -103,6 +104,8 @@ void debuglink_view_audio(dl_text_t *t);
 void debuglink_view_p25(const radio_view_t *v, dl_text_t *t);
 // The p25_trunk section ("p25t.built=0" without CONFIG_P25_TRUNK)
 void debuglink_view_p25_trunk(dl_text_t *t);
+// The capplus section ("cp.built=0" without CONFIG_DMR_CAPPLUS)
+void debuglink_view_capplus(dl_text_t *t);
 void debuglink_p25_reset(void);
 // The nxdn section (debuglink_view_nxdn.c; "nxdn.built=0" without CONFIG_NXDN) and its counter reset
 void debuglink_view_nxdn(const radio_view_t *v, dl_text_t *t);

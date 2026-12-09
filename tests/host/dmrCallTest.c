@@ -1841,6 +1841,58 @@ static void test_rx_call(void)
 	CHECK(V()->state == DMR_CALL_STATE_IDLE && sink_log.ends == 1);
 }
 
+// MOTOTRBO voice LCs on a conventional channel (dmr-voice.md 1): FID 0x10's call set-up headers (FLCO 0x04, 0x07) and
+// the restricted access forms (0x20, 0x23) play as the standard group and private calls. Set-up forms come only from
+// a header or terminator; FID 0's FLCO 0x04 is a talker alias header, never a call
+static void test_rx_mototrbo(void)
+{
+	dmr_call_config_t c = base_cfg();
+	unsigned frame = 1;
+	// capacity-plus.md 7.6 layouts: group set-up to TG 9, new Rest LSN 10 in octet 6, source 21002 in octets 7-8
+	static const uint8_t grp_setup[9] = { 0x04, 0x10, 0x00, 0x00, 0x00, 0x09, 0x0A, 0x52, 0x0A };
+	// private set-up (V28): target 21001, source 21002, new Rest LSN 4
+	static const uint8_t prv_setup[9] = { 0x07, 0x10, 0x00, 0x00, 0x52, 0x09, 0x04, 0x52, 0x0A };
+	// restricted access group voice (V31's form): TG 9, source 17067, privacy and bit 5 service options cleared
+	static const uint8_t grp_ras[9] = { 0x20, 0x10, 0x00, 0x00, 0x00, 0x09, 0x00, 0x42, 0xAB };
+
+	setup(&c);
+	rx_header(grp_setup, 1, 0, DMR_SYNC_MS, false);
+	run_ms(20);
+	CHECK(V()->state == DMR_CALL_STATE_RX && sink_log.begins == 1);
+	CHECK(sink_log.caller.group && sink_log.caller.dst == 9 && sink_log.caller.src == 21002);
+	rx_header(grp_setup, 1, 0, DMR_SYNC_MS, true);
+	run_ms(20);
+	CHECK(sink_log.ends == 1 && V()->state == DMR_CALL_STATE_IDLE);
+
+	c.own_id = 21001;
+	setup(&c);
+	rx_header(prv_setup, 1, 0, DMR_SYNC_MS, false);
+	run_ms(20);
+	CHECK(sink_log.begins == 1 && !sink_log.caller.group && sink_log.caller.dst == 21001 &&
+	      sink_log.caller.src == 21002);
+
+	// Late entry from the restricted access embedded LC
+	c = base_cfg();
+	setup(&c);
+	frame = 1;
+	rx_call(grp_ras, 1, false, 0, 3, false, &frame);
+	CHECK(sink_log.begins == 1 && sink_log.caller.late_entry && sink_log.caller.group &&
+	      sink_log.caller.dst == 9 && sink_log.caller.src == 17067);
+
+	// A set-up form in the embedded LC, or FLCO 0x04 with FID 0 (talker alias): no call
+	setup(&c);
+	frame = 1;
+	rx_call(grp_setup, 1, false, 0, 3, false, &frame);
+	CHECK(sink_log.begins == 0);
+	uint8_t ta[9];
+	memcpy(ta, grp_setup, 9);
+	ta[1] = 0x00;
+	setup(&c);
+	frame = 1;
+	rx_call(ta, 1, false, 0, 3, false, &frame);
+	CHECK(sink_log.begins == 0);
+}
+
 // Another slot on the same channel only moves the slot lock: a modem restart would lose sync and miss the call's start
 static void test_slot_change_keeps_modem(void)
 {
@@ -3929,6 +3981,7 @@ int main(void)
 	test_rmo_data_after_listened_over();
 	test_rmo_start_stalled();
 	test_rx_call();
+	test_rx_mototrbo();
 	test_rx_filters();
 	test_rx_bad_emb();
 	test_rx_recheck_on_configure();

@@ -762,6 +762,9 @@ void debuglink_view_section(uint8_t section, const radio_view_t *v, dl_text_t *t
 	case DL_VIEW_P25_TRUNK:
 		debuglink_view_p25_trunk(t);
 		break;
+	case DL_VIEW_CAPPLUS:
+		debuglink_view_capplus(t);
+		break;
 	case DL_VIEW_POWER:
 		power_section(v, t);
 		break;

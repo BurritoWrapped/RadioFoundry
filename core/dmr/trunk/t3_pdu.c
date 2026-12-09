@@ -458,6 +458,61 @@ uint32_t t3_sysparms_build(const t3_sysparms_t *in)
 	       (uint32_t)(in->flag ? 1u : 0u) << 9 | (in->csc & 0x1FFu);
 }
 
+// --- MOTOTRBO Capacity Max (capacity-max.md 4) ---
+
+bool t3_cm_aloha_parse(const uint8_t pdu[T3_CSBK_BYTES], t3_aloha_t *out)
+{
+	if ((pdu[0] & 0x3Fu) != T3_OP_C_ALOHA || pdu[1] != T3_FID_MOTOROLA) {
+		return false;
+	}
+	// The C_ALOHA layout (4.2): parsed as the standard's with the FID cleared
+	uint8_t d[T3_CSBK_BYTES];
+	memcpy(d, pdu, sizeof d);
+	d[1] = 0;
+	t3_csbk_t p;
+	if (!t3_csbk_parse(d, &p)) {
+		return false;
+	}
+	*out = p.u.aloha;
+	return true;
+}
+
+static void cm_add(t3_cm_ann_t *a, uint16_t lpcn, uint8_t slot, uint32_t tg)
+{
+	if (lpcn != T3_LPCN_NULL && tg != 0 && a->n < T3_CM_ANN_MAX) {
+		a->e[a->n++] = (t3_cm_entry_t){ lpcn, slot, tg };
+	}
+}
+
+bool t3_cm_ann_parse(const uint8_t pdu[T3_CSBK_BYTES], t3_cm_ann_t *out)
+{
+	uint8_t op = (uint8_t)(pdu[0] & 0x3Fu);
+	if ((op != T3_CM_OP_ANN_ADV && op != T3_CM_OP_ANN_OSM) || pdu[1] != T3_FID_MOTOROLA) {
+		return false;
+	}
+	memset(out, 0, sizeof(*out));
+	br_t r = { pdu, 16 };
+	if (op == T3_CM_OP_ANN_ADV) {
+		// Two channels: LPCN (12), slot 1 talkgroup (10), slot 2 talkgroup (10); channel B's LPCN 0: none
+		for (int ch = 0; ch < 2; ch++) {
+			uint16_t lpcn = (uint16_t)get(&r, 12);
+			uint32_t tg1 = get(&r, 10);
+			uint32_t tg2 = get(&r, 10);
+			cm_add(out, lpcn, 1, tg1);
+			cm_add(out, lpcn, 2, tg2);
+		}
+		return true;
+	}
+	// One channel: LPCN (12), 4 bits of unknown use (11, question 1: taken as reserved), then 24-bit talkgroups
+	uint16_t lpcn = (uint16_t)get(&r, 12);
+	(void)get(&r, 4);
+	uint32_t tg1 = get(&r, 24);
+	uint32_t tg2 = get(&r, 24);
+	cm_add(out, lpcn, 1, tg1);
+	cm_add(out, lpcn, 2, tg2);
+	return true;
+}
+
 // --- UDT ---
 
 void t3_udt_build(const t3_udt_t *h, uint8_t out[T3_CSBK_BYTES])

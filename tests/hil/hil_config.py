@@ -74,6 +74,9 @@ RIG = {
     "t3-cease-cmd": (str, "a shell command that has the Tier III site end the radio's over on --t3-tg with a reverse "
                           "channel cease, e.g. another radio's transmit interrupt (test_t3_cease); it returns once "
                           "that is asked for", False),
+    "cp-rx-mhz": (float, "MHz: a Capacity Plus repeater on the air at the rig, its output (test_capplus; receive "
+                         "only, the radio never transmits there)", False),
+    "cp-cc": (int, "that Capacity Plus repeater's color code (test_capplus)", False),
     "tx-mhz": (str, "MHz, comma separated: the frequencies this rig may transmit on (the radio and the bench); "
                     "--allow-rf needs it", False),
 }

@@ -30,7 +30,7 @@ typedef enum {
 #include "dmr/trunk/t3_ms.h"
 #include "codeplug/codeplug.h"
 
-#define RADIO_T3_CHANS	8	// programmed channels (the plan's table; control channels are among them)
+#define RADIO_T3_CHANS	16	// programmed channels (the plan's table; control channels are among them)
 #define RADIO_T3_SYSTEMS	8	// systems the radio runs: the codeplug's system records 0-7 (a stun names one in 3 bits)
 #define RADIO_T3_STAGED	0xFFu	// radio_t3_setup_t.sys of a system the debug link set up
 

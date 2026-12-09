@@ -180,6 +180,10 @@ void ui_svc_t3_poll(uint32_t id);	// poll an MS for its short data (radio_req_t3
 void ui_svc_t3_dial(const char *digits);
 bool ui_svc_t3_cli(uint32_t gw, char *out, size_t len);
 #endif
+#if CONFIG_DMR_CAPPLUS
+// --- MOTOTRBO trunked channels (docs/spec/mototrbo-trunked-codeplug.md 3). The system in use is radio_view_t.cp ---
+bool ui_svc_cp_name(uint8_t n, char *name);	// system n's name (CODEPLUG_NAME_LEN + 1); false: no such system
+#endif
 
 // --- Beeps (radio-features): the radio sounds key beeps only when its key_beep setting is on ---
 typedef enum { UI_BEEP_KEY, UI_BEEP_ERROR, UI_BEEP_MESSAGE, UI_BEEP_BATTERY_LOW, UI_BEEP_CALL_ALERT } ui_beep_t;

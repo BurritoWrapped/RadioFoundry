@@ -466,12 +466,13 @@ export function validateModes(m, err, warn, { features = null, baseNames } = {})
 		const mod = row.module;
 		if (!s.name) err(S, s, "name", "no_name");
 		if (s.name.length > MODE_LIMITS.name) err(S, s, "name", "too_long", { max: MODE_LIMITS.name });
-		const ownIdMax = mod.ownIdMax ?? 0xFFFFFFFF;
+		// a module's limit may depend on the system's fields (a type with system kinds of different ID widths)
+		const ownIdMax = (typeof mod.ownIdMax === "function" ? mod.ownIdMax(s.fields) : mod.ownIdMax) ?? 0xFFFFFFFF;
 		if (!(Number.isInteger(s.ownId) && s.ownId >= 0 && s.ownId <= ownIdMax))
 			err(S, s, "ownId", "range", { min: mod.ownIdMax == null ? 0 : 1, max: ownIdMax });
 		const problem = { err: (f, code, p = {}) => err(S, s, f, code, p), warn: (f, code, p = {}) => warn(S, s, f, code, p) };
 		mod.validate(s, s.fields, s.entries, problem);
-		if (mod.classes.some((c) => c.control) && !s.entries.some((e) => e.cls === 0 && e.control)) warn(S, s, "entries", "mode_no_control");
+		if (mod.classes.some((c) => c.control) && !s.entries.some((e) => e.cls === 0 && e.control)) warn(S, s, "entries", mod.noControlProblem ?? "mode_no_control");
 		if (s.needsKey && !s.secret) warn(S, s, "secret", "mode_no_secret");
 		if (s.secret && !s.secret.raw && mod.secret && !mod.secret.valid(s.secret)) err(S, s, "secret", "mode_secret_bad");
 		if (typeof s.fallback === "number") warn(S, s, "fallback", "mode_fallback_stale", { number: s.fallback });

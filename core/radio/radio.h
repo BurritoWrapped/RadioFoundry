@@ -280,6 +280,30 @@ typedef struct {
 } radio_roam_detail_t;
 #endif
 
+#if CONFIG_DMR_CAPPLUS
+// A MOTOTRBO trunked channel, Capacity Plus or Connect Plus (docs/spec/capacity-plus.md 4, connect-plus.md 4,
+// radio/radio_capplus.h): what the screens show, in every view copy. The engine's whole state is the debug link's
+// (radio_cp_view)
+#define RADIO_CP_KIND_CAPPLUS	0u	// the system kind, the block's octet 0 (mototrbo-trunked-codeplug.md 1)
+#define RADIO_CP_KIND_LCP	1u	// Linked Capacity Plus
+#define RADIO_CP_KIND_CNP	2u	// Connect Plus
+#define RADIO_CP_KINDS		3u
+typedef struct {
+	bool on;		// the engine runs on the channel's system
+	uint8_t sys;		// the channel's codeplug system, n + 1 (0: not a channel of the kind)
+	bool unavail;		// the channel is one of the kind and its system isn't usable: nothing runs
+	uint8_t kind;		// the system kind (RADIO_CP_KIND_*), 0 while unavailable
+	uint8_t state;		// trbo_state_t
+	bool no_system;		// hunting: a whole round found no system
+	uint8_t other;		// hunting: trbo_other_t, a system of another kind heard lately
+	uint16_t other_net;	// ... TRBO_OTHER_NETWORK: the Connect Plus Network ID heard
+	uint8_t unmapped;	// a repeater number (Connect Plus: LCN) named lately that no programmed repeater has, 0 none
+	uint8_t rest_lsn;	// Capacity Plus: the Rest Channel, 0 unknown
+	bool call_group;	// following: the call's kind, destination and talker (0 until heard)
+	uint32_t call_dst, call_src;
+} radio_cp_brief_t;
+#endif
+
 #if CONFIG_DMR_TRUNK
 // A DMR Tier III trunked system (docs/spec/dmr-trunking.md 11): what the screens show, in every view copy
 typedef struct {
@@ -297,6 +321,7 @@ typedef struct {
 	uint8_t why;		// RADIO_TRUNK_WHY_* of the last PTT refused (TXDENY_TRUNK)
 	bool alerting;		// the called radio is ringing
 	bool refused;		// the system refused the registration (t3_ms_reg_refused)
+	bool ras;		// searching a Capacity Max system that uses restricted access (t3_ms_ras_hint)
 	uint16_t unmapped;	// the channel (LPCN) of the last grant no plan or row knew, 0 none
 	uint32_t ring_src;	// caller ID while an incoming private call awaits PTT, or zero
 } radio_t3_brief_t;
@@ -316,6 +341,10 @@ typedef struct {
 	uint8_t other_fid;	// as radio_t3_brief_t's
 	uint8_t why;		// as radio_t3_brief_t's
 	bool refused;		// as radio_t3_brief_t's
+	bool ras;		// as radio_t3_brief_t's
+	bool capmax;		// the system is a Capacity Max one (T3_OPT_CAPMAX), its beacon interval (0: none)
+	uint8_t beacon_s;
+	uint32_t cm_alohas, cm_anns, cm_slc;	// Capacity Max: FID 0x10 Alohas, call announcement entries, SLCO 14/15
 	bool ip_gw;		// off-net IP goes to the system's IP gateway (IPI), not the conventional off-net ID
 	bool ip_advised;	// the system took the radio's IP address at registration (6.4.11)
 	bool confirmed;
@@ -567,6 +596,9 @@ typedef struct {
 #endif
 #if CONFIG_DMR_TRUNK
 	radio_t3_brief_t t3;
+#endif
+#if CONFIG_DMR_CAPPLUS
+	radio_cp_brief_t cp;
 #endif
 #if CONFIG_RADIO_DETOUR
 	radio_detour_view_t detour;

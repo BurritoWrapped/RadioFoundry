@@ -312,10 +312,13 @@ clean:
 CORE_HAL := -I$(ROOT)/hal -Wshadow
 TESTS   += radioCoreTest inputTest switchFollowTest quadratureTest serialmicTest
 
-# A Tier III trunked system on the radio (radio_sm.c's trunk block): the engine and what it reads PDUs with
+# A Tier III trunked system on the radio (radio_sm.c's trunk block): the engine and what it reads PDUs with. And a
+# Capacity Plus one (radio_capplus.c): its engine, PDUs and codeplug side
 T3RADIO := $(CORE)/radio/radio_trunk.c $(CORE)/radio/radio_trunk_cp.c $(CORE)/codeplug/codeplug_tag.c $(CORE)/codeplug/codeplug_records.c \
            $(CORE)/dmr/trunk/t3_ms.c $(CORE)/dmr/trunk/t3_pdu.c $(CORE)/dmr/trunk/t3_sys.c \
-           $(CORE)/dmr/trunk/t3_plan.c sim/codeplug_copy_stub.c $(RXSEEN)
+           $(CORE)/dmr/trunk/t3_plan.c sim/codeplug_copy_stub.c $(RXSEEN) \
+           $(CORE)/radio/radio_capplus.c $(CORE)/radio/radio_capplus_cp.c $(CORE)/dmr/trunk/cp_ms.c $(CORE)/dmr/trunk/cp_pdu.c \
+           $(CORE)/dmr/trunk/cnp_ms.c $(CORE)/dmr/trunk/cnp_pdu.c
 # With the DMR call stack, the AMBE voice glue and the simulated modem behind board.dmr
 RFEAT   := $(CORE)/radio/scan.c $(CORE)/radio/beep.c $(CORE)/radio/spk_aux.c $(CORE)/radio/sigtone.c $(CORE)/radio/battery.c $(CORE)/radio/roam.c $(CORE)/radio/radio_am.c $(CORE)/radio/radio_bcast.c \
            $(CORE)/radio/vibe.c $(CORE)/radio/mic_gain.c $(CORE)/radio/ref_trim.c $(CORE)/radio/pa_keyup.c $(CORE)/codeplug/codeplug_talk.c $(CORE)/codeplug/zone_shift.c \
@@ -1807,6 +1810,21 @@ run-t3cp: t3CodeplugTest
 	./t3CodeplugTest
 .PHONY: run-t3cp
 
+# Capacity Plus systems from the codeplug (core/radio/radio_capplus_cp.c) on a simulated flash, against the shared
+# vectors; and with CONFIG_DMR_CAPPLUS off, where only the registry is left
+CPCP    := $(CORE)/radio/radio_capplus_cp.c $(CORE)/codeplug/codeplug_records.c $(CPEDIT)
+TESTS   += cpCodeplugTest cpCodeplugOffTest
+
+cpCodeplugTest: cpCodeplugTest.c $(CPCP) $(wildcard $(CORE)/codeplug/*.h $(CORE)/radio/radio_capplus.h $(CORE)/dmr/trunk/cp_*.h $(CORE)/dmr/trunk/cnp_*.h $(CORE)/dmr/trunk/trbo.h sim/sim_flash.h) ../vectors/channel-modes.txt
+	$(CC) $(CFLAGS) -I$(ROOT)/hal -I. -Wshadow -DCONFIG_DMR_CAPPLUS=1 -o $@ cpCodeplugTest.c $(CPCP)
+cpCodeplugOffTest: cpCodeplugTest.c $(CPCP) $(wildcard $(CORE)/codeplug/*.h $(CORE)/radio/radio_capplus.h)
+	$(CC) $(CFLAGS) -I$(ROOT)/hal -I. -Wshadow -DCONFIG_DMR_CAPPLUS=0 -o $@ cpCodeplugTest.c $(CPCP)
+run: run-cpcp
+run-cpcp: cpCodeplugTest cpCodeplugOffTest
+	./cpCodeplugTest
+	./cpCodeplugOffTest
+.PHONY: run-cpcp
+
 t3MsTest: t3MsTest.c $(T3PDU) $(CORE)/dmr/trunk/t3_ms.c $(wildcard $(CORE)/dmr/trunk/*.h)
 	$(CC) $(CFLAGS) -o $@ t3MsTest.c $(T3PDU) $(CORE)/dmr/trunk/t3_ms.c
 run: run-t3ms
@@ -1837,6 +1855,52 @@ run: run-t3replay
 run-t3replay: t3ReplayTest
 	./t3ReplayTest
 .PHONY: run-t3replay
+
+# MOTOTRBO Capacity Plus receive (docs/spec/capacity-plus.md): the PDUs against the spec's vectors, then the engine
+CPPDU   := $(CORE)/dmr/trunk/cp_pdu.c $(CORE)/dmr/call/dmr_lc.c $(CORE)/dmr/fec/dmrCach.c $(CORE)/dmr/fec/dmrFec.c \
+           $(CORE)/dmr/fec/dmrSoftComb.c $(RXSEEN)
+TESTS   += cpPduTest cpMsTest
+cpPduTest: cpPduTest.c $(CPPDU) $(CORE)/dmr/trunk/cp_pdu.h
+	$(CC) $(CFLAGS) -o $@ cpPduTest.c $(CPPDU)
+run: run-cppdu
+run-cppdu: cpPduTest
+	./cpPduTest
+.PHONY: run-cppdu
+cpMsTest: cpMsTest.c $(CPPDU) $(CORE)/dmr/trunk/cp_ms.c $(CORE)/dmr/trunk/cp_ms.h $(CORE)/dmr/trunk/cp_pdu.h
+	$(CC) $(CFLAGS) -o $@ cpMsTest.c $(CPPDU) $(CORE)/dmr/trunk/cp_ms.c
+run: run-cpms
+run-cpms: cpMsTest
+	./cpMsTest
+.PHONY: run-cpms
+
+# MOTOTRBO Connect Plus receive (docs/spec/connect-plus.md): the PDUs against the spec's vectors (8.1, 8.2), then the
+# engine against its sequences (8.3)
+CNPPDU  := $(CORE)/dmr/trunk/cnp_pdu.c $(CORE)/dmr/call/dmr_lc.c $(CORE)/dmr/fec/dmrCach.c $(CORE)/dmr/fec/dmrFec.c \
+           $(CORE)/dmr/fec/dmrSoftComb.c
+TESTS   += cnpPduTest cnpMsTest
+cnpPduTest: cnpPduTest.c $(CNPPDU) $(CORE)/dmr/trunk/cnp_pdu.h
+	$(CC) $(CFLAGS) -o $@ cnpPduTest.c $(CNPPDU)
+run: run-cnppdu
+run-cnppdu: cnpPduTest
+	./cnpPduTest
+.PHONY: run-cnppdu
+cnpMsTest: cnpMsTest.c $(CNPPDU) $(CORE)/dmr/trunk/cnp_ms.c $(CORE)/dmr/trunk/cnp_ms.h $(CORE)/dmr/trunk/cnp_pdu.h \
+           $(CORE)/dmr/trunk/trbo.h
+	$(CC) $(CFLAGS) -o $@ cnpMsTest.c $(CNPPDU) $(CORE)/dmr/trunk/cnp_ms.c
+run: run-cnpms
+run-cnpms: cnpMsTest
+	./cnpMsTest
+.PHONY: run-cnpms
+
+# The debug link's capplus view section (core/debuglink/debuglink_view_capplus.c): it fits a reply at its widest
+TESTS   += cpViewTest
+cpViewTest: cpViewTest.c $(CORE)/debuglink/debuglink_view_capplus.c $(CORE)/debuglink/dl_fmt.c $(wildcard $(CORE)/debuglink/*.h) \
+            $(CORE)/radio/radio_capplus.h
+	$(CC) $(CFLAGS) -I$(ROOT)/hal -Wshadow -o $@ cpViewTest.c $(CORE)/debuglink/debuglink_view_capplus.c $(CORE)/debuglink/dl_fmt.c
+run: run-cpview
+run-cpview: cpViewTest
+	./cpViewTest
+.PHONY: run-cpview
 
 # USB / network audio building blocks (docs/spec/usb-audio.md): USRP framing, G.711 mu-law, the link's PTT watchdogs,
 # the PCM jitter buffer between drifting clocks (core/usbaudio, not in the firmware yet)

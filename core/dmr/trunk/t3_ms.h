@@ -64,6 +64,12 @@
 // same block failed recently (fec/rx_seen.h), so a system whose PDUs all fail the standard check can be listened to. While the
 // last PDU taken failed it the radio is listen-only (may_send): it never answers or asks on the strength of one
 #define T3_OPT_ACCEPT_BAD_CRC	0x0800
+// A MOTOTRBO Capacity Max system (docs/spec/capacity-max.md 9): its FID 0x10 Aloha is an Aloha of the system and its
+// FID 0x10 CSBKs name no system of another kind; its call announcements are late-entry talkgroup grants; Accept invalid
+// CRC remembers RX_SEEN_DEEP_N failures per slot; a sleeping control channel's beacon (cfg.beacon_s) sets T_Nosig
+// and the hunt dwell; a site whose CSBKs all fail while its C_SYS_Parms are ours gives the RAS hint (t3_ms_ras_hint).
+// Receive only: the radio never transmits on such a system (capacity-max.md is a receive-only follower's spec)
+#define T3_OPT_CAPMAX		0x2000
 
 // Timers and limits (TS 102 361-4 Annex A ranges in the comments). Fixed, but for the few t3_cfg_t overrides
 // (T_Awake, T_ALS, T_ALS_E, the Vote Now sample)
@@ -103,6 +109,9 @@
 #define T3_WEAK_HOLD_MS		30000	// a weak-TSCC hunt that found nothing better: no other for this long, doubled each time
 #define T3_WEAK_HOLD_MAX_MS	300000	// ... up to this
 #define T3_VOTE_AGAIN_MS	30000	// an adjacent TSCC sampled isn't sampled again this soon, unless ours is weak
+#define T3_BEACON_MAX_S		10	// Capacity Max: a sleeping control channel's beacon interval, 1-10 s (6.5)
+#define T3_BEACON_MS		240	// ... and its beacon
+#define T3_RAS_SLC_N		2	// Capacity Max, hunting: our C_SYS_Parms this often on one candidate, no CSBK passing
 
 typedef struct {
 	uint32_t id;
@@ -155,6 +164,9 @@ typedef struct {
 	// the high nibble (CONFIG_DMR_TRUNK_GW)
 	const uint8_t *dial;
 	uint8_t dial_n;
+	// T3_OPT_CAPMAX: the seconds between a sleeping control channel's beacons (capacity-max.md 6.5), 0 = it transmits
+	// continuously
+	uint8_t beacon_s;
 } t3_cfg_t;
 
 typedef enum {
@@ -270,6 +282,9 @@ typedef struct {
 	uint32_t vote_moves;	// ... and moved to
 	uint32_t weak_leaves;	// TSCCs left for a weak signal
 	uint32_t adj_refused;	// adjacent sites announced with a system code the radio may not use
+	uint32_t cm_alohas;	// T3_OPT_CAPMAX: FID 0x10 Alohas taken
+	uint32_t cm_anns;	// ... call announcement entries taken as late-entry grants
+	uint32_t cm_slc;	// Capacity Max activity short LCs (SLCO 14, 15) heard: counted, nothing more
 	// The last T3_RA_LOG random access bursts (the debug link's t3.ra*): when each went, and what answered it
 	struct {
 		uint32_t tx_ms;		// when it was handed to the radio
@@ -336,6 +351,12 @@ typedef struct {
 	} mbc[2];
 	bool unverified;	// the last PDU taken failed its CRC (T3_OPT_ACCEPT_BAD_CRC): listen-only until a good one
 	rx_seen_t seen;		// the PDUs that failed it lately
+	rx_seen_deep_t seen_slot[2];	// T3_OPT_CAPMAX: the same per slot, deeper (capacity-max.md 7, "The window")
+	// T3_OPT_CAPMAX, hunting: on the candidate tuned, our C_SYS_Parms heard, CSBKs failed and passed; when the RAS hint
+	// was last due (0: not since the hunt began)
+	uint8_t here_slc, here_bad;
+	bool here_good;
+	uint32_t ras_ms;
 
 	t3_call_t call;
 	bool protect_dis;	// P_PROTECT DIS_PTT in force on the payload channel
@@ -612,6 +633,10 @@ bool t3_ms_other(const t3_ms_t *ms, uint32_t now, uint16_t *code);
 // Hunting, and in the last T3_OTHER_MS only CSBKs of one manufacturer's own FID (not 0) heard with a good CRC, no ETSI
 // TSCC: *fid is that FID. A trunking system of another kind uses the channel, one this radio can't join
 bool t3_ms_other_fid(const t3_ms_t *ms, uint32_t now, uint8_t *fid);
+// Capacity Max (T3_OPT_CAPMAX) without Accept invalid CRC, hunting: in the last T3_OTHER_MS a candidate sent our
+// system's C_SYS_Parms (a checked short LC) while every CSBK there failed its CRC. The site uses Restricted Access to
+// System (capacity-max.md 7): the radio hears it only with Accept invalid CRC on
+bool t3_ms_ras_hint(const t3_ms_t *ms, uint32_t now);
 // The system refused this radio's registration (Reg_Refused, 6.4.4.1) and none has been accepted since: hunting, or
 // back on that area and not registered. The usual cause is the radio's ID missing from the system's records
 bool t3_ms_reg_refused(const t3_ms_t *ms);

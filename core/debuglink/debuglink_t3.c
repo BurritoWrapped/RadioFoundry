@@ -372,6 +372,10 @@ static void t3_roam(const radio_t3_view_t *x, void *ctx)
 	dl_text(t, "t3.other_fid=0x%02x\n", x->other_fid);
 	dl_text(t, "t3.other=0x%04x\nt3.why=%u\nt3.refused=%u\nt3.crc_taken=%u\nt3.unverified=%u\n", x->other, x->why,
 		(unsigned)x->refused, (unsigned)x->crc_taken, x->unverified);
+	// Capacity Max (capacity-max.md 9): the option, the beacon interval, the RAS hint, and what its FID 0x10 PDUs and
+	// activity short LCs gave
+	dl_text(t, "t3.capmax=%u\nt3.beacon_s=%u\nt3.ras=%u\nt3.cm_alohas=%u\nt3.cm_anns=%u\nt3.cm_slc=%u\n", x->capmax,
+		x->beacon_s, x->ras, (unsigned)x->cm_alohas, (unsigned)x->cm_anns, (unsigned)x->cm_slc);
 	// Each: RX Hz, the 14 system code bits, confirmed and adjacent priority, the level and age of its last sample
 	for (uint8_t i = 0; i < x->nadj && i < sizeof x->adj / sizeof x->adj[0]; i++) {
 		dl_text(t, "t3.adj%u=%u,0x%04x,%u,%u,%d,%d\n", i, (unsigned)x->adj[i].rx_hz, x->adj[i].sys14,
