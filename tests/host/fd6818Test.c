@@ -185,6 +185,10 @@ static void test_helpers(void)
 	CHECK(fd6818_band_words(18499999u, &a, &b) && a == 0x3F48);			// the row's own boundary value
 	CHECK(fd6818_band_words(18499998u, &a, &b) && a == 0xAF28);
 	CHECK(!fd6818_band_words(1500000u, &a, &b));					// below 16 MHz: nothing
+	// 800 and 900 MHz (a board's receive range past 740 MHz): the top row, no upper end
+	CHECK(fd6818_band_words(85100000u, &a, &b) && a == 0x1F80 && b == 0x3AF0);	// 851 MHz
+	CHECK(fd6818_band_words(93500000u, &a, &b) && a == 0x1F80 && b == 0x3AF0);	// 935 MHz
+	CHECK(fd6818_band_words(96000000u, &a, &b) && a == 0x1F80);			// 960 MHz
 	CHECK(subaudio_ctcss_word(885, true) == 1827);	// 88.5 Hz x 20.64888 (the old port's integer division gave 1651)
 	CHECK(subaudio_ctcss_word(1000, true) == 2065);
 	CHECK(subaudio_ctcss_word(2541, true) == 5247);

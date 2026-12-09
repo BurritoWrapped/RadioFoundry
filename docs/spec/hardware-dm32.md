@@ -1813,4 +1813,7 @@ calibration (modem-hrc7000.md 10.4).
 
 ## Receive past the rated bands
 
-16-65, 174-400 and 480-740 MHz: the FD6818 band table (8.3). The chip documents give no other range. Receive only, FM, off by default ([radio-features.md](radio-features.md) 6.2). Not measured on the radio.
+16-65, 174-400 and 480-960 MHz: the FD6818 band table (8.3). Above 740 MHz the table's top row applies (0x1A = 1F80), the
+band word the same chip uses at 902-928 MHz on a radio built for that band. This radio's antenna, filters and LNA are
+made for 136-174 and 400-480 MHz, so expect sensitivity to fall far off at 800 and 900 MHz. Receive only, FM, off by
+default ([radio-features.md](radio-features.md) 6.2). Not measured on the radio.
