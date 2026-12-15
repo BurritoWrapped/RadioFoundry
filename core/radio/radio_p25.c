@@ -1150,6 +1150,9 @@ static void count(const p25_engine_view_t *ev)
 	stats.voice_bits += c->voice_bits - call_base.voice_bits;
 	stats.lc_fail += c->lc_fail - call_base.lc_fail;
 	stats.es_fail += c->es_fail - call_base.es_fail;
+	stats.enc_dropped += c->enc_dropped - call_base.enc_dropped;
+	stats.sf_decrypted += c->sf_decrypted - call_base.sf_decrypted;
+	stats.mi_resync += c->mi_resync - call_base.mi_resync;
 	stats.rx_chunks += a->rx_chunks - air_base.rx_chunks;
 	stats.tx_underruns += a->tx_underruns - air_base.tx_underruns;
 	stats.tx_syms += a->tx_syms - air_base.tx_syms;
@@ -1298,8 +1301,9 @@ bool radio_p25_poll(radio_p25_view_t *v)
 			if (ev.rx_played)
 				n.flags |= RADIO_P25_PLAYED;
 		}
-		if (ev.rx.have_alg && ev.rx.algid != P25_ALGID_CLEAR)
+		if (ev.rx.crypt == P25_CRYPT_NO_KEY)
 			n.flags |= RADIO_P25_ENC;
+		n.crypt = ev.rx.crypt;
 		if (ev.rx.late)
 			n.flags |= RADIO_P25_LATE;
 		bool unit = ev.rx.have_lc && ev.rx.lc.lcf == P25_LCF_UNIT;

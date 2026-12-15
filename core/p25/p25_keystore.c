@@ -264,7 +264,28 @@ int p25_keystore_kek(uint16_t sln, uint8_t *key, uint8_t cap, uint8_t *alg, uint
 		memset(v, 0, sizeof v);
 		return klen;
 	}
+	memset(v, 0, sizeof v);
 	return -1;
+}
+
+int p25_keystore_tek(uint8_t alg, uint16_t key_id, uint8_t *key, uint8_t cap)
+{
+	uint8_t system = key_system(NULL);
+	uint8_t v[REC_MAX];
+	int at = -1, len, found = -1;
+	if (system == CODEPLUG_SYSTEM_NONE) {
+		return -1;
+	}
+	while ((len = next_key(system, &at, v)) >= 0) {
+		if ((v[4] & P25_KEY_FLAG_KEK) != 0u || v[1] != alg || rd16le(&v[2]) != key_id) {
+			continue;
+		}
+		found = len - (int)P25_KEY_REC_HDR;
+		memcpy(key, &v[P25_KEY_REC_HDR], (size_t)(found < (int)cap ? found : (int)cap));
+		break;
+	}
+	memset(v, 0, sizeof v);
+	return found;
 }
 
 void p25_keystore_counts(int *teks, int *keks)

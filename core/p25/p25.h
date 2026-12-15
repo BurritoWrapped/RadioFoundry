@@ -163,10 +163,19 @@ typedef struct {
 	bool have_lc;		// lc is from the air (the header alone gives only a talk group, in lc.tgid)
 	p25_lc_t lc;
 	bool have_alg;		// algid and kid are from the air
-	uint8_t algid;		// P25_ALGID_CLEAR, or the call is encrypted: its voice is not handed on
+	uint8_t algid;		// P25_ALGID_CLEAR, or the call is encrypted
 	uint16_t kid;
+	uint8_t crypt;		// P25_CRYPT_*: what is done with an encrypted call's voice
 	int16_t rssi_dbm;
 } p25_call_t;
+
+// An encrypted call's voice (p25_call_t.crypt). Only P25_CRYPT_NO_KEY keeps it from being played
+enum {
+	P25_CRYPT_CLEAR,	// not encrypted
+	P25_CRYPT_NO_KEY,	// encrypted, and not decrypted: no key, an algorithm or build that can't, or a zero MI
+	P25_CRYPT_WAIT,		// the key is loaded, the MI isn't in yet (a late entry waits for an LDU2)
+	P25_CRYPT_ON,		// decrypting
+};
 
 typedef struct {
 	void (*start)(const p25_call_t *c, void *ctx);
@@ -184,7 +193,16 @@ typedef struct {
 typedef struct {
 	uint32_t units, voice, voice_bad, voice_bits, lc_fail, es_fail, calls;
 	uint32_t sys_no_tx;	// LDU1s and TDULCs whose link control names a blocked system (p25_unit_sys_no_tx)
+	uint32_t enc_dropped;	// encrypted voice frames not handed on: no key, or no MI yet
+	uint32_t sf_decrypted;	// superframes decrypted
+	uint32_t mi_resync;	// an LDU2's MI that wasn't the one predicted: taken over the prediction
 } p25_call_stats_t;
+
+#if CONFIG_P25_DECRYPT
+#include "p25_crypt.h"	// after the sizes it uses
+// The key of an encrypted call: its octets into key (at most cap), their length; -1 when there is none
+typedef int (*p25_key_fn)(uint8_t alg, uint16_t key_id, uint8_t *key, uint8_t cap);
+#endif
 
 typedef struct {
 	p25_rx_t rx;		// first: the framer's context for p25_air_mode
@@ -193,6 +211,12 @@ typedef struct {
 	bool active;
 	p25_call_t call;
 	p25_call_stats_t stats;
+#if CONFIG_P25_DECRYPT
+	p25_key_fn key;		// p25_keystore_tek unless a test sets another
+	p25_crypt_t crypt;	// the call's key and the keystream of the superframe mi starts
+	uint64_t mi;		// that superframe's MI, 0 = no keystream
+	uint8_t next_ldu;	// the LDU the keystream expects next: P25_DUID_LDU1 or P25_DUID_LDU2
+#endif
 } p25_call_rx_t;
 
 // nac as p25_rx_init. Hand &c->rx to air_framer_init as the mode's context

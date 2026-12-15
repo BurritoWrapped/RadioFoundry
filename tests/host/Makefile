@@ -146,6 +146,17 @@ TESTS   += p25EngineTest
 p25EngineTest: p25EngineTest.c $(CORE)/p25/p25_engine.c $(CORE)/p25/p25_engine.h $(CORE)/air/air_session.c $(CORE)/air/air_session.h $(CORE)/air/air_framer.c $(P25) $(FEC)
 	$(CC) $(CFLAGS) -I$(ROOT)/hal -Wshadow -o $@ p25EngineTest.c $(CORE)/p25/p25_engine.c $(CORE)/air/air_session.c $(CORE)/air/air_framer.c $(P25) $(FEC)
 
+# P25 Phase 1 voice decryption in the call layer (core/p25/p25_call.c with p25_crypt.c): keys from the key store on a
+# simulated flash, encrypted calls built unit by unit
+TESTS   += p25DecryptTest
+P25DEC  := $(P25) $(CORE)/p25/p25_crypt.c $(CORE)/p25/p25_keystore.c $(CORE)/air/air_framer.c $(FEC) \
+           $(CORE)/dmr/dmrAes.c $(CORE)/dmr/dmrPrivacy.c $(CORE)/dmr/ambe/ambeFec.c \
+           $(CORE)/codeplug/codeplug.c $(CORE)/codeplug/codeplug_kv.c $(CORE)/codeplug/codeplug_tag.c \
+           $(CORE)/codeplug/codeplug_records.c $(CORE)/storage/storage.c sim/sim_flash.c
+p25DecryptTest: p25DecryptTest.c $(P25DEC) $(wildcard $(CORE)/p25/*.h $(CORE)/codeplug/*.h) sim/sim_flash.h
+	$(CC) $(CFLAGS) -I$(ROOT)/hal -I. -Wshadow -DCONFIG_P25=1 -DCONFIG_P25_KEYLOAD=1 -DCONFIG_P25_DECRYPT=1 \
+		-DCONFIG_DMR_AES=1 -DCODEPLUG_MODE_RECORDS=1 -o $@ p25DecryptTest.c $(P25DEC)
+
 # NXDN frames, their FEC and calls through the framer (core/nxdn); the engine on two made-up providers
 NXDN    := $(CORE)/nxdn/nxdn_frame.c $(CORE)/nxdn/nxdn_rx.c $(CORE)/nxdn/nxdn_call.c
 TESTS   += nxdnTest nxdnEngineTest
@@ -1949,9 +1960,24 @@ p25KeyloadTest: p25KeyloadTest.c $(P25KL) $(wildcard $(CORE)/codeplug/*.h $(CORE
 		-o $@ p25KeyloadTest.c $(P25KL)
 
 run: run-p25keyload
-run-p25keyload: p25KeyloadTest
+run-p25keyload: p25KeyloadTest p25DecryptTest
 	./p25KeyloadTest
+	./p25DecryptTest
 .PHONY: run-p25keyload
+
+# P25 Phase 1 AES-256 voice encryption (core/p25/p25_crypt.c): the MI sequence, keystream and cipher text of the
+# TIA-102.AAAD examples, the superframe's octets, the LC's P flag, a round trip
+TESTS   += p25CryptTest
+P25CR   := $(CORE)/p25/p25_crypt.c $(CORE)/dmr/dmrAes.c $(CORE)/dmr/dmrPrivacy.c $(CORE)/dmr/ambe/ambeFec.c
+
+p25CryptTest: p25CryptTest.c $(P25CR) $(CORE)/p25/p25_crypt.h $(CORE)/dmr/dmrAes.h
+	$(CC) $(CFLAGS) -I$(ROOT)/hal -Wshadow -DCONFIG_P25=1 -DCONFIG_P25_KEYLOAD=1 -DCONFIG_P25_DECRYPT=1 \
+		-DCONFIG_DMR_PRIVACY=1 -DCONFIG_DMR_AES=1 -o $@ p25CryptTest.c $(P25CR)
+
+run: run-p25crypt
+run-p25crypt: p25CryptTest
+	./p25CryptTest
+.PHONY: run-p25crypt
 
 # P25 in the codeplug (core/p25/p25_codeplug.c): the shared vectors, conventional and trunked set-ups; built with the
 # trunked part off as well

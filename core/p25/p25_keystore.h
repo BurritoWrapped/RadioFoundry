@@ -20,6 +20,10 @@ const p25_keystore_t *p25_keystore(void);
 // into *alg and *key_id. The key's length, -1 when there is none
 int p25_keystore_kek(uint16_t sln, uint8_t *key, uint8_t cap, uint8_t *alg, uint16_t *key_id);
 
+// The traffic key (never a KEK) with this ALGID and key ID, in any keyset: its octets into key (at most cap), its
+// length; -1 when there is none. The call layer's key lookup (p25_key_fn)
+int p25_keystore_tek(uint8_t alg, uint16_t key_id, uint8_t *key, uint8_t cap);
+
 // For the debug link: traffic keys and KEKs held (never the keys)
 void p25_keystore_counts(int *teks, int *keks);
 

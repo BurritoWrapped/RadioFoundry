@@ -7,6 +7,9 @@
 #include "p25.h"
 
 #include <string.h>
+#if CONFIG_P25_DECRYPT
+#include "p25_keystore.h"
+#endif
 
 // ── Receive ──
 static void call_start(p25_call_rx_t *c, const p25_rx_unit_t *u, bool late)
@@ -20,8 +23,49 @@ static void call_start(p25_call_rx_t *c, const p25_rx_unit_t *u, bool late)
 	c->stats.calls++;
 }
 
+// Encryption (TIA-102.AAAD 5.2): the header's MI starts the first superframe, and each LDU2 carries the MI of the
+// superframe after its own. The call's algorithm and key ID came in or changed: its key is (re)loaded
+static void crypt_key(p25_call_rx_t *c)
+{
+	c->call.crypt = c->call.algid == P25_ALGID_CLEAR ? P25_CRYPT_CLEAR : P25_CRYPT_NO_KEY;
+#if CONFIG_P25_DECRYPT
+	uint8_t key[P25_CRYPT_KEY_MAX];
+	int n;
+
+	p25_crypt_clear(&c->crypt);
+	c->mi = 0;
+	if (c->call.crypt == P25_CRYPT_CLEAR || !p25_crypt_supported(c->call.algid) || c->key == NULL)
+		return;
+	n = c->key(c->call.algid, c->call.kid, key, sizeof key);
+	if (n > 0 && p25_crypt_init(&c->crypt, c->call.algid, key, (unsigned)n))
+		c->call.crypt = P25_CRYPT_WAIT;
+	memset(key, 0, sizeof key);
+#endif
+}
+
+#if CONFIG_P25_DECRYPT
+// The keystream of the superframe mi starts, its LDU1 next. A zero MI marks no encryption sync: none
+static void crypt_superframe(p25_call_rx_t *c, p25_mi_t mi)
+{
+	c->next_ldu = P25_DUID_LDU1;
+	if (c->call.crypt != P25_CRYPT_WAIT && c->call.crypt != P25_CRYPT_ON)
+		return;
+	c->mi = mi;
+	if (mi == 0) {
+		c->call.crypt = P25_CRYPT_WAIT;
+		return;
+	}
+	p25_crypt_superframe(&c->crypt, mi);
+	c->call.crypt = P25_CRYPT_ON;
+}
+#endif
+
 static void call_end(p25_call_rx_t *c)
 {
+#if CONFIG_P25_DECRYPT
+	p25_crypt_clear(&c->crypt);
+	c->mi = 0;
+#endif
 	if (!c->active)
 		return;
 	c->active = false;
@@ -34,6 +78,9 @@ static void on_unit(const p25_rx_unit_t *u, void *ctx)
 	p25_call_rx_t *c = ctx;
 	uint8_t buf[P25_HDR_BYTES];
 	bool fresh = false, changed = false;
+#if CONFIG_P25_DECRYPT
+	p25_mi_t mi_rx = 0;	// an LDU2's MI, 0 = none read
+#endif
 
 	c->stats.units++;
 	if (p25_unit_sys_no_tx(u))
@@ -54,6 +101,10 @@ static void on_unit(const p25_rx_unit_t *u, void *ctx)
 			c->call.kid = (uint16_t)(buf[11] << 8 | buf[12]);
 			c->call.lc.mfid = buf[9];
 			c->call.lc.tgid = (uint16_t)(buf[13] << 8 | buf[14]);
+			crypt_key(c);
+#if CONFIG_P25_DECRYPT
+			crypt_superframe(c, p25_crypt_mi_from_air(buf));	// the IV: the first superframe's
+#endif
 		}
 		break;
 	case P25_DUID_LDU1:
@@ -66,7 +117,22 @@ static void on_unit(const p25_rx_unit_t *u, void *ctx)
 			uint8_t raw[P25_LC_BYTES];
 			p25_lc_t lc;
 
-			if (p25_ldu_lc_get(u->air, raw) < 0) {
+#if CONFIG_P25_DECRYPT
+			// An LDU1 where an LDU2 was due: that LDU2 was lost, and with it this superframe's MI: predicted
+			if (c->call.crypt == P25_CRYPT_ON && c->next_ldu == P25_DUID_LDU2)
+				crypt_superframe(c, p25_crypt_mi_next(c->mi));
+#endif
+			int got = p25_ldu_lc_get(u->air, raw);
+
+#if CONFIG_P25_DECRYPT
+			// A protected link control (P flag): its octets 1-8 decrypted first, then read as a clear one. Without
+			// the keystream the flag stays and the format isn't one we read
+			if (got >= 0 && c->call.crypt == P25_CRYPT_ON && (raw[0] & 0x80u)) {
+				p25_crypt_lc(&c->crypt, raw);
+				raw[0] &= 0x7Fu;
+			}
+#endif
+			if (got < 0) {
 				c->stats.lc_fail++;
 			} else if (p25_lc_parse(raw, &lc)) {
 				if (!c->call.have_lc || memcmp(&lc, &c->call.lc, sizeof lc))
@@ -81,12 +147,18 @@ static void on_unit(const p25_rx_unit_t *u, void *ctx)
 				c->stats.es_fail++;
 			} else {
 				uint16_t kid = (uint16_t)(es[10] << 8 | es[11]);
+				bool key = !c->call.have_alg || es[9] != c->call.algid || kid != c->call.kid;
 
-				if (!c->call.have_alg || es[9] != c->call.algid || kid != c->call.kid)
+				if (key)
 					changed = true;
 				c->call.have_alg = true;
 				c->call.algid = es[9];
 				c->call.kid = kid;
+				if (key)
+					crypt_key(c);
+#if CONFIG_P25_DECRYPT
+				mi_rx = p25_crypt_mi_from_air(es);
+#endif
 			}
 		}
 		break;
@@ -107,11 +179,17 @@ static void on_unit(const p25_rx_unit_t *u, void *ctx)
 	}
 	if (u->duid == P25_DUID_HDU)
 		return;
-	// Encrypted voice decodes to noise: it stays here. (A late entry learns the algorithm with its first LDU2;
-	// an LDU1 before that is taken as clear, as a call without encryption sync is)
-	if (c->call.algid != P25_ALGID_CLEAR)
-		return;
-	for (uint8_t n = 0; n < P25_VOICE_FRAMES; n++) {
+	// Encrypted voice without its keystream decodes to noise: it stays here. (A late entry learns the algorithm
+	// with its first LDU2; an LDU1 before that is taken as clear, as a call without encryption sync is)
+	bool play = c->call.crypt == P25_CRYPT_CLEAR;
+#if CONFIG_P25_DECRYPT
+	uint8_t first = u->duid == P25_DUID_LDU2 ? P25_VOICE_FRAMES : 0;	// the superframe's frame number
+	bool decrypt = c->call.crypt == P25_CRYPT_ON;
+	play = play || decrypt;
+#endif
+	if (!play)
+		c->stats.enc_dropped += P25_VOICE_FRAMES;
+	for (uint8_t n = 0; play && n < P25_VOICE_FRAMES; n++) {
 		uint8_t imbe[P25_IMBE_BYTES];
 		int errs = p25_ldu_voice_get(u->air, n, imbe);
 
@@ -119,9 +197,27 @@ static void on_unit(const p25_rx_unit_t *u, void *ctx)
 		c->stats.voice_bits += (uint32_t)P25_VOICE_ERRS_TOTAL(errs);
 		if (P25_VOICE_ERRS_BAD(errs))
 			c->stats.voice_bad++;
+#if CONFIG_P25_DECRYPT
+		if (decrypt)
+			p25_crypt_voice(&c->crypt, (uint8_t)(first + n), imbe);
+#endif
 		if (c->sink->voice)
 			c->sink->voice(imbe, (uint8_t)errs, c->ctx);
 	}
+#if CONFIG_P25_DECRYPT
+	if (u->duid == P25_DUID_LDU1) {
+		c->next_ldu = P25_DUID_LDU2;
+	} else if (c->call.crypt == P25_CRYPT_WAIT || c->call.crypt == P25_CRYPT_ON) {
+		// The next superframe: the MI this LDU2 brought, else the one predicted from this superframe's
+		p25_mi_t want = c->mi != 0 ? p25_crypt_mi_next(c->mi) : 0;
+
+		if (decrypt)
+			c->stats.sf_decrypted++;
+		if (mi_rx != 0 && want != 0 && mi_rx != want)
+			c->stats.mi_resync++;
+		crypt_superframe(c, mi_rx != 0 ? mi_rx : want);
+	}
+#endif
 }
 
 static void on_lost(void *ctx)
@@ -134,6 +230,9 @@ void p25_call_rx_init(p25_call_rx_t *c, uint16_t nac, const p25_call_sink_t *sin
 	memset(c, 0, sizeof *c);
 	c->sink = sink;
 	c->ctx = ctx;
+#if CONFIG_P25_DECRYPT
+	c->key = p25_keystore_tek;
+#endif
 	// (on_unit's context is c; the framer's is c->rx, the same address)
 	p25_rx_init(&c->rx, nac, on_unit, on_lost, c);
 }

@@ -25,8 +25,8 @@ void debuglink_view_p25(const radio_view_t *v, dl_text_t *t)
 	dl_text(t, "p25.built=1\np25.on=%u\np25.rx=%u\np25.played=%u\np25.enc=%u\np25.unit=%u\np25.late=%u\n",
 		(p->flags & RADIO_P25_ON) != 0, (p->flags & RADIO_P25_RX) != 0, (p->flags & RADIO_P25_PLAYED) != 0,
 		(p->flags & RADIO_P25_ENC) != 0, (p->flags & RADIO_P25_UNIT) != 0, (p->flags & RADIO_P25_LATE) != 0);
-	dl_text(t, "p25.nac=%u\np25.src=%u\np25.dst=%u\np25.tx=%u\n", p->nac, (unsigned)p->src, (unsigned)p->dst,
-		p->tx);
+	dl_text(t, "p25.nac=%u\np25.src=%u\np25.dst=%u\np25.crypt=%u\np25.tx=%u\n", p->nac, (unsigned)p->src,
+		(unsigned)p->dst, p->crypt, p->tx);
 	if ((p->flags & RADIO_P25_ON) != 0 && board.air != NULL && board.air->rx_load != NULL) {
 		uint32_t work, span;
 
@@ -59,7 +59,8 @@ void debuglink_view_p25(const radio_view_t *v, dl_text_t *t)
 	dl_text(t, "p25.lc_fail=%u\np25.es_fail=%u\np25.rx_chunks=%u\np25.tx_underruns=%u\np25.tx_syms=%u\n",
 		(unsigned)c.lc_fail, (unsigned)c.es_fail, (unsigned)c.rx_chunks, (unsigned)c.tx_underruns,
 		(unsigned)c.tx_syms);
-	dl_text(t, "p25.tx_failed=%u\n", (unsigned)c.tx_failed);
+	dl_text(t, "p25.tx_failed=%u\np25.enc_dropped=%u\np25.sf_decrypted=%u\np25.mi_resync=%u\n",
+		(unsigned)c.tx_failed, (unsigned)c.enc_dropped, (unsigned)c.sf_decrypted, (unsigned)c.mi_resync);
 #if CONFIG_IMBE
 	imbe_voice_stats_t vs;
 

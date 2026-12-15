@@ -1,0 +1,54 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 The RadioFoundry Authors
+// P25 Phase 1 voice encryption, the block encryption protocol (TIA-102.AAAD, docs/spec/p25-encryption.md): the MI
+// sequence, the OFB keystream of a superframe and where its octets go. AES-256 (ALGID 0x84) only for now. No RTOS
+// calls, no allocation: the receive path owns one p25_crypt_t per call
+#ifndef RFOUNDRY_P25_CRYPT_H
+#define RFOUNDRY_P25_CRYPT_H
+
+#include <stdint.h>
+#include <stdbool.h>
+#include "fec/imbe_frame.h"	// FEC_IMBE_BYTES, our voice frame (P25_IMBE_BYTES)
+#include "dmr/dmrAes.h"		// the AES-256 block cipher
+
+#define P25_ALGID_AES256	0x84u
+#define P25_CRYPT_SF_OCTETS	213u	// encrypted octets in a superframe: reserved 3, LC 8, IMBE 18 x 11, LSD 4
+#define P25_CRYPT_KEY_MAX	32u
+#define P25_CRYPT_LC_BYTES	9u	// P25_LC_BYTES: p25.h includes this header, so not from there
+
+// The MI as the protocol uses it: bits MI(71)..MI(8) of the air field, MI(71) the most significant. Never 0
+typedef uint64_t p25_mi_t;
+
+typedef struct {
+	uint8_t alg;
+	aes256_ctx_t aes;
+	uint8_t ks[P25_CRYPT_SF_OCTETS];	// the superframe's keystream, the discarded first block already skipped
+	bool ready;				// ks holds a superframe's keystream
+} p25_crypt_t;
+
+// Whether this build decrypts alg, and the key length it needs (0 when it doesn't)
+bool p25_crypt_supported(uint8_t alg);
+unsigned p25_crypt_key_len(uint8_t alg);
+
+// Load a key: false when alg isn't supported or len is wrong. Clears any keystream
+bool p25_crypt_init(p25_crypt_t *c, uint8_t alg, const uint8_t *key, unsigned len);
+// Forget the key and keystream (zeroed)
+void p25_crypt_clear(p25_crypt_t *c);
+
+// The MI from the 9 air octets (HDU or LDU2 encryption sync, MI(71) first), and back (the last octet 0)
+p25_mi_t p25_crypt_mi_from_air(const uint8_t mi[9]);
+void p25_crypt_mi_to_air(p25_mi_t mi, uint8_t out[9]);
+// The next superframe's MI: the LFSR shifted 64 times
+p25_mi_t p25_crypt_mi_next(p25_mi_t mi);
+
+// The keystream of the superframe this MI starts (the header's MI for the first, the previous LDU2's for the rest)
+void p25_crypt_superframe(p25_crypt_t *c, p25_mi_t mi);
+
+// XOR the superframe's keystream onto its parts in place, in our layouts (p25.h). An LC is changed only when its
+// format octet's P flag (bit 7) says octets 1-8 are encrypted. frame: 0-17 over the superframe,
+// LDU1's 9 then LDU2's 9. lsd: 0 the LDU1 pair, 1 the LDU2 pair. Encrypt and decrypt are the same operation
+void p25_crypt_voice(const p25_crypt_t *c, uint8_t frame, uint8_t imbe[FEC_IMBE_BYTES]);
+void p25_crypt_lc(const p25_crypt_t *c, uint8_t lc[P25_CRYPT_LC_BYTES]);
+void p25_crypt_lsd(const p25_crypt_t *c, uint8_t lsd_n, uint8_t lsd[2]);
+
+#endif

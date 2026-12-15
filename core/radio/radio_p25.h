@@ -34,7 +34,7 @@ typedef struct {
 #define RADIO_P25_ON		0x01u	// the engine runs on this channel
 #define RADIO_P25_RX		0x02u	// a call is being received
 #define RADIO_P25_PLAYED	0x04u	// ... and passes the squelch (its voice plays)
-#define RADIO_P25_ENC		0x08u	// ... and is encrypted (not played)
+#define RADIO_P25_ENC		0x08u	// ... and is encrypted and not decrypted (not played)
 #define RADIO_P25_UNIT		0x10u	// ... is a unit to unit call (dst is a unit, else a talk group)
 #define RADIO_P25_LATE		0x20u	// ... was entered without its header
 #define RADIO_P25_TALK_UNIT	0x40u	// PTT calls unit talk, else talk group talk (the settings' unit_call)
@@ -89,6 +89,7 @@ typedef struct {
 	uint8_t treg, treq;	// a trunked channel's registration and voice request (P25_REG_*, P25_REQ_* of p25_follow.h)
 	uint8_t twhy;		// RADIO_TRUNK_WHY_* of the last PTT refused or request failed
 	uint8_t p2;		// RADIO_P25_P2_*: a Phase 2 (TDMA) call skipped lately on the control channel, or followed
+	uint8_t crypt;		// P25_CRYPT_* of the Phase 1 call (p25.h): clear, no key, waiting for the MI, decrypting
 	uint32_t src;		// the caller's unit ID, 0 not known yet
 	uint32_t dst;		// the talk group or the unit called
 	uint32_t talk;		// what PTT calls (the settings' tx_dst): a talk group, or a unit with RADIO_P25_TALK_UNIT
@@ -98,6 +99,7 @@ typedef struct {
 typedef struct {
 	uint32_t rx_calls, tx_calls, tx_filler;
 	uint32_t units, voice, voice_bad, voice_bits, lc_fail, es_fail;	// the call layer's (p25_call_stats_t)
+	uint32_t enc_dropped, sf_decrypted, mi_resync;			// ... and its decryption's
 	uint32_t rx_chunks, tx_underruns, tx_syms;			// the session's
 	uint32_t tx_failed;						// ... transmissions the path ended early
 	uint32_t begins, begin_fails;	// engine starts, and the ones the provider refused (no provider, no fit)
