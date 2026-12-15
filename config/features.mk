@@ -90,10 +90,10 @@ CONFIG_NET_APRSIS ?= $(if $(and $(filter y,$(CONFIG_NET_TCP)),$(filter y,$(CONFI
 CONFIG_NET_USRP ?= $(CONFIG_DMR_IP_GATEWAY)
 # P25 key loading over the USB network link: a key fill program loads traffic keys and KEKs (UKEK) on UDP port 49644,
 # keys in the clear only (needs P25 and DMR_IP_GATEWAY; core/p25/p25_kmm.c, docs/spec/p25-keyload.md). Off by default
-CONFIG_P25_KEYLOAD ?= y
+CONFIG_P25_KEYLOAD ?= $(if $(and $(filter y,$(CONFIG_P25)),$(filter y,$(CONFIG_DMR_IP_GATEWAY))),y,n)
 # P25 Phase 1 voice decryption, AES-256 with the keys P25_KEYLOAD stored (TIA-102.AAAD; needs P25, P25_KEYLOAD and
 # DMR_AES, the cipher; core/p25/p25_crypt.c, docs/spec/p25-encryption.md). Off by default
-CONFIG_P25_DECRYPT ?= y
+CONFIG_P25_DECRYPT ?= $(if $(and $(filter y,$(CONFIG_P25_KEYLOAD)),$(filter y,$(CONFIG_DMR_AES))),y,n)
 # mDNS / DNS-SD responder on the USB network link: <host>.local and the radio's services (needs DMR_IP_GATEWAY, the
 # IP stack it runs on; core/net/mdns.c, docs/spec/mdns.md)
 CONFIG_MDNS ?= $(CONFIG_DMR_IP_GATEWAY)
