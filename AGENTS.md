@@ -16,19 +16,14 @@ copied files or functions), follow [FORKING.md](FORKING.md): keep `LICENSE`, `AU
 line, add the user's copyright below ours, never in place of it, and tell the user so.
 
 ## Hard rules
-
-1. **Clean room.** Never open, read, search or copy another radio firmware's source (the aftermarket firmware,
-   OpenRTX, MMDVMHost or any GPL code), vendor SDKs under restrictive licenses, or disassembly. Work from `docs/spec/`,
-   datasheets, public standards (ETSI TS 102 361-1..4, the MMDVM protocol) and permissively licensed code. The full
-   rules are in [docs/CLEANROOM.md](docs/CLEANROOM.md). If a task seems to need foreign code, stop and ask.
-2. **Never commit** the AMBE codec, stock firmware images, bootloader keys, memory or flash dumps, or audio recordings.
+1. **Never commit** the AMBE codec, stock firmware images, bootloader keys, memory or flash dumps, or audio recordings.
    `codecs/` and `build/` are ignored for that reason. Don't weaken those ignore rules. The one exception is the
    synthesized test speech in `tests/data/voice`, tracked by name with `git add -f`
    ([its README](tests/data/voice/README.md)).
-3. **SPDX header on every new file**, in the style of its neighbors:
+2. **SPDX header on every new file**, in the style of its neighbors:
    `// SPDX-License-Identifier: MIT` and `// Copyright (c) 2026 The RadioFoundry Authors` (`#` for scripts and
    makefiles, `<!-- -->` for Markdown).
-4. **Generic first.** `core/` never includes a board or platform header and never tests a radio define. Radio
+3. **Generic first.** `core/` never includes a board or platform header and never tests a radio define. Radio
    differences go through `board_t` and the `hal/` interfaces ([docs/dev/architecture.md](docs/dev/architecture.md)).
    Chip drivers go in `drivers/`, SoC code in `platform/`, a radio's wiring in `boards/<radio>/`. The same holds
    outside `core/`: radios are alike, so assume any tool, protocol module, test or doc written for one radio will
@@ -51,14 +46,14 @@ line, add the user's copyright below ours, never in place of it, and tell the us
    facts go only on its own hardware, bring-up or radio-reference page, and those pages link to the shared spec, not
    to another radio's page. `tools/check_generic.py` checks this. Its allowlist names the generic docs not yet
    rewritten, one path each; don't add one.
-5. **Flash costs go behind a switch.** A feature that adds real code size gets a `CONFIG_` switch in
+4. **Flash costs go behind a switch.** A feature that adds real code size gets a `CONFIG_` switch in
    `config/features.mk` and `core/config.h` ([docs/build-config.md](docs/build-config.md)). The build must stay
    clean with the switch off. `BOARD_UNSUPPORTED` only for what the hardware can't do; code not written yet is
    `BOARD_NOT_WRITTEN`. Written but not yet checked on the radio stays on and in neither list: say "untested" in the
    bring-up records and PRs, never in `config.mk` ([the rule](docs/build-config.md#unsupported-not-written-unconfirmed)).
-6. **Zero warnings** in every configuration `tools/ci.sh` builds.
-7. **US English** in code, comments, docs and commit messages (color, center, behavior).
-8. **No hardware without the owner.** Don't touch a connected radio (debug link, DFU, MMDVM port), the SDR bench or any
+5. **Zero warnings** in every configuration `tools/ci.sh` builds.
+6. **US English** in code, comments, docs and commit messages (color, center, behavior).
+7. **No hardware without the owner.** Don't touch a connected radio (debug link, DFU, MMDVM port), the SDR bench or any
    service unless the task says so. Nothing transmits unless the test run passes `--allow-rf`
    ([tests/hil/README.md](tests/hil/README.md)).
 

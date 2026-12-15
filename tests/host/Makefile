@@ -1938,6 +1938,21 @@ run-cptag: codeplugTagTest
 	./codeplugTagTest
 .PHONY: run-cptag
 
+# P25 key loading over UDP (core/p25/p25_kmm.c, p25_keystore.c): sessions, inventories, keys and a UKEK loaded,
+# replaced, erased and zeroized on a simulated flash, encrypted loads refused, garbage in
+TESTS   += p25KeyloadTest
+P25KL   := $(CPTAG) $(CORE)/codeplug/codeplug_tag.c $(CORE)/codeplug/codeplug_records.c $(CORE)/p25/p25_kmm.c \
+           $(CORE)/p25/p25_keystore.c
+
+p25KeyloadTest: p25KeyloadTest.c $(P25KL) $(wildcard $(CORE)/codeplug/*.h $(CORE)/p25/*.h sim/sim_flash.h)
+	$(CC) $(CFLAGS) -I$(ROOT)/hal -I. -Wshadow -DCONFIG_P25=1 -DCONFIG_P25_KEYLOAD=1 -DCODEPLUG_MODE_RECORDS=1 \
+		-o $@ p25KeyloadTest.c $(P25KL)
+
+run: run-p25keyload
+run-p25keyload: p25KeyloadTest
+	./p25KeyloadTest
+.PHONY: run-p25keyload
+
 # P25 in the codeplug (core/p25/p25_codeplug.c): the shared vectors, conventional and trunked set-ups; built with the
 # trunked part off as well
 TESTS   += p25CodeplugTest p25CodeplugConvTest

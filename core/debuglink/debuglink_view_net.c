@@ -17,6 +17,9 @@
 #if CONFIG_DMR_IP_GATEWAY
 #include "dmr/ipGateway.h"
 #endif
+#if CONFIG_P25_KEYLOAD
+#include "net/p25_dli.h"
+#endif
 
 void debuglink_view_net(dl_text_t *t)
 {
@@ -57,6 +60,9 @@ void debuglink_view_net_svc(dl_text_t *t)
 #endif
 #if CONFIG_MDNS || CONFIG_TFTP
 	net_services_view(t);
+#endif
+#if CONFIG_P25_KEYLOAD
+	p25_dli_view(t);
 #endif
 #if !(CONFIG_MDNS || CONFIG_TFTP)
 	dl_text(t, "net_svc.built=0\n");

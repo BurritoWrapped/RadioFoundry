@@ -14,6 +14,9 @@
 #if CONFIG_NET_USRP
 #include "usbaudio/usrp_net.h"
 #endif
+#if CONFIG_P25_KEYLOAD
+#include "net/p25_dli.h"
+#endif
 
 #if CONFIG_NET_TCP
 #include "net/net_svc.h"
@@ -146,6 +149,9 @@ void net_start(uint32_t salt)
 #endif
 #if CONFIG_NET_USRP
 	usrp_net_start();
+#endif
+#if CONFIG_P25_KEYLOAD
+	p25_dli_start();
 #endif
 #if CONFIG_NET_TCP
 	tcp_init(&io, salt);
