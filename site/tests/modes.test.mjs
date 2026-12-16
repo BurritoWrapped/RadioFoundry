@@ -14,7 +14,7 @@ import { decode, encode, empty, newChannel, newContact, remove, validate, number
 import { MODE_KEY, decodeTag, encodeTag, newSystem, setKind, syncModes, decodeSystemRecord, identityKey, countSecrets, withoutSecrets } from "../static/js/codeplug/channelmodes.js";
 import { KINDS, SYSTEM_TYPES, offeredKinds, offeredTypes, kindName } from "../static/js/codeplug/modes.js";
 import { nameCheck } from "../static/js/codeplug/modebytes.js";
-import { decodeConv, encodeConv, decodeUnit, decodeTsys, p25System, NAC_ANY } from "../static/js/codeplug/mode_p25.js";
+import { decodeConv, encodeConv, decodeUnit, decodeTsys, p25System, p25Kind, p25KeySystem, channelKey, assignSlns, randomKey, NAC_ANY } from "../static/js/codeplug/mode_p25.js";
 import { t3System, OPTS as T3_OPTS } from "../static/js/codeplug/mode_t3.js";
 import { aesSystem, randomAesKey } from "../static/js/codeplug/mode_aes.js";
 
@@ -43,6 +43,16 @@ test("vectors: P25 conventional block, unit ID record", () => {
 	for (const l of vectors("p25enc")) {
 		const [rx, tx, sq, b] = l.split(" ");
 		assert.equal(hexOf(encodeConv({ squelch: parseInt(sq, 16), rxNac: parseInt(rx, 16), txNac: parseInt(tx, 16) })), b, l);
+	}
+	for (const l of vectors("p25key")) {
+		const [b, alg, id] = l.split(" ");
+		const k = decodeConv(bytes(b)).key;
+		assert.deepEqual(k == null ? [0x80, 0] : [k >>> 16, k & 0xFFFF], [parseInt(alg, 16), parseInt(id, 16)], l);
+	}
+	for (const l of vectors("p25keyenc")) {
+		const [rx, tx, sq, alg, id, b] = l.split(" ");
+		const p = { squelch: parseInt(sq, 16), rxNac: parseInt(rx, 16), txNac: parseInt(tx, 16), key: channelKey(parseInt(alg, 16), parseInt(id, 16)) };
+		assert.equal(hexOf(encodeConv(p)), b, l);
 	}
 	for (const l of vectors("p25unit")) {
 		const [b, dmr, unit] = l.split(" ");
@@ -858,4 +868,106 @@ test("liveSystemFields: the identity as typed over the stored fields", () => {
 	assert.equal(live({ "sys.wacn": "" }).wacn, null, "a cleared field reads as blank");
 	assert.equal(p25System.noTx(live({ "sys.sysid": "00a", "sys.wacn": "" })), true);
 	assert.equal(p25System.noTx(live({ "sys.wacn": "" })), false);
+});
+
+// --- P25 keys (p25-keyload.md 4) and a conventional channel's key (p25-codeplug.md 2)
+
+test("P25 key system: type 2 in the registry, the conventional kind's optional system", () => {
+	const row = SYSTEM_TYPES.find((x) => x.id === 2);
+	assert.equal(row.module, p25KeySystem);
+	assert.equal(row.feature, "P25_KEYLOAD");
+	assert.equal(p25Kind.systemType, 2);
+	assert.ok(p25Kind.optionalSystem, "a clear channel needs no key system");
+	const m = empty(), c = newChannel({ name: "Clear" });
+	m.channels.push(c);
+	setKind(m, c, 2);
+	assert.equal(c.system, null);
+	assert.equal(c.params.key, undefined);
+	assert.ok(offeredTypes(m, "FM,DMR,P25,P25_KEYLOAD").some((x) => x.id === 2));
+});
+
+test("P25 keys: SLNs are assigned to new keys and to a key whose KEK box changed, and kept otherwise", () => {
+	const keys = assignSlns([
+		{ id: 1, key: "11".repeat(32) },
+		{ id: 2, key: "22".repeat(32), kek: true },
+		{ id: 3, alg: 0x84, keyset: 1, sln: 1, kek: false, kekRead: false, key: "33".repeat(32) },
+		{ id: 4, key: "44".repeat(32) },
+		{ id: 5, alg: 0x84, keyset: 1, sln: 7, kek: true, kekRead: false, key: "55".repeat(32) },
+	]);
+	assert.deepEqual(keys.map((k) => [k.id, k.keyset, k.sln, k.alg]), [[1, 1, 2, 0x84], [2, 1, 0xF000, 0x84], [3, 1, 1, 0x84], [4, 1, 3, 0x84], [5, 1, 0xF001, 0x84]]);
+	assert.deepEqual(assignSlns(keys), keys, "a second pass changes nothing");
+});
+
+test("P25 keys: records round-trip, a KFDtool key keeps its bytes, the channel names its key and system, exports drop the keys", () => {
+	const m = empty(), c = newChannel({ name: "Secure", rxHz: 453100000, txHz: 458100000 });
+	m.channels.push(c);
+	const ks = newSystem(m, 2, "P25 Keys");
+	ks.trafficKeys = [{ id: 0x1234, key: "AB".repeat(32) }, { id: 0x0001, key: "CD".repeat(32), kek: true }];
+	m.systems.push(ks);
+	numberAll(m);
+	setKind(m, c, 2);
+	c.system = ks;
+	c.params = { ...c.params, key: channelKey(0x84, 0x1234) };
+	let img = encode(m);
+	// system, ALGID, key ID, flags (KEK 0x10), keyset, SLN, key
+	assert.equal(hexOf(getValue(area(img), MODE_KEY.traffic)), "0084341200010100" + "AB".repeat(32));
+	assert.equal(hexOf(getValue(area(img), MODE_KEY.traffic + 1)), "0084010010010" + "0F0" + "CD".repeat(32));
+	// a key KFDtool loaded: DES, keyset 3, SLN 0x0042, flag bits the editor doesn't know
+	const kfd = Uint8Array.from([0, 0x81, 0x07, 0x00, 0x21, 0x03, 0x42, 0x00, 1, 2, 3, 4, 5, 6, 7, 8]);
+	putArea(img.bytes, setValue(area(img), MODE_KEY.traffic + 5, kfd));
+	const d = decode(img);
+	const sys = d.systems.find((s) => s.type === 2);
+	assert.equal(sys.trafficKeys.length, 3);
+	const des = sys.trafficKeys.find((k) => k.alg === 0x81);
+	assert.deepEqual([des.id, des.keyset, des.sln, des.kek, des.key], [7, 3, 0x42, false, "0102030405060708"]);
+	const ch = d.channels.find((x) => x.name === "Secure");
+	assert.equal(ch.system, sys);
+	assert.equal(ch.params.key, channelKey(0x84, 0x1234));
+	assert.equal(hexOf(decodeTag(getValue(area(img), MODE_KEY.tag + ch.number - 1)).params), "0000000000843412");
+
+	// another key edited and one added: the KFDtool record is the same bytes in the same slot
+	sys.trafficKeys.find((k) => k.id === 0x1234).key = "EF".repeat(32);
+	sys.trafficKeys.push({ id: 9, key: "99".repeat(32) });
+	img = encode(d);
+	assert.equal(hexOf(getValue(area(img), MODE_KEY.traffic + 5)), hexOf(kfd));
+	const again = decode(img).systems.find((s) => s.type === 2);
+	assert.deepEqual(again.trafficKeys.map((k) => [k.id, k.sln]).sort((a, b) => a[0] - b[0]), [[1, 0xF000], [7, 0x42], [9, 2], [0x1234, 1]]);
+
+	assert.equal(countSecrets(img.bytes), 4);
+	withoutSecrets(img.bytes);
+	const stripped = decode(img);
+	assert.equal(stripped.systems.find((s) => s.type === 2).trafficKeys.length, 0);
+	assert.equal(stripped.channels.find((x) => x.name === "Secure").params.key, channelKey(0x84, 0x1234), "the channel still names its key");
+});
+
+test("P25 channel key: listed from the system's TEKs, warned when missing, and encrypted TX warns on amateur frequencies", () => {
+	const m = empty(), c = newChannel({ name: "Ham P25", rxHz: 446100000, txHz: 446100000 });
+	m.channels.push(c);
+	const ks = newSystem(m, 2, "P25 Keys");
+	ks.trafficKeys = [{ id: 5, key: "55".repeat(32) }, { id: 6, key: "66".repeat(32), kek: true }];
+	m.systems.push(ks);
+	numberAll(m);
+	setKind(m, c, 2);
+	const field = p25Kind.fields().find((f) => f.key === "key");
+	assert.deepEqual(field.options(c).map(([v]) => v), [null], "no system: clear only");
+	c.system = ks;
+	assert.deepEqual(field.options(c).map(([v, l]) => [v, l]), [[null, "editor.p25.clear"], [channelKey(0x84, 5), "0005 · AES-256"]], "TEKs only");
+	assert.ok(!has(validate(m), "p25_missing_key", c));
+	assert.ok(!has(validate(m), "crypto_amateur", c), "clear: no warning");
+	c.params = { ...c.params, key: channelKey(0x84, 5) };
+	assert.ok(!has(validate(m), "p25_missing_key", c));
+	assert.ok(has(validate(m), "crypto_amateur", c));
+	c.params = { ...c.params, key: channelKey(0x84, 6) };
+	assert.ok(has(validate(m), "p25_missing_key", c), "a KEK is no traffic key");
+	assert.deepEqual(field.options(c).map(([v]) => v), [null, channelKey(0x84, 5), channelKey(0x84, 6)], "the missing key stays listed");
+});
+
+test("P25 keys: Generate makes a key of the row's algorithm length", () => {
+	const col = p25KeySystem.traffic.columns.find((x) => x.key === "key");
+	assert.ok(col.secret);
+	assert.match(col.generate({}), /^[0-9A-F]{64}$/);
+	assert.match(col.generate({ alg: 0x81 }), /^[0-9A-F]{16}$/);
+	assert.equal(col.bytes({ alg: 0x83 }), 24);
+	assert.match(randomKey(32), /^[0-9A-F]{64}$/);
+	assert.throws(() => p25KeySystem.traffic.encode(0, { id: 1, sln: 1, key: "11".repeat(16) }), /Invalid/);
 });

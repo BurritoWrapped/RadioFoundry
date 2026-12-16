@@ -252,3 +252,57 @@ test("system form: a blocked system saves as listen only, its transmit values ke
 	assert.equal(back.entries.find((e) => e.cls === 0).txHz, 806012500, "the stored TX frequency, not the text that didn't parse");
 	assert.equal(back.entries.find((e) => e.cls === 2).txOffsetHz, -45000000);
 });
+
+// ---- P25 keys: the channel's Encryption choice and the key system's table
+
+test("channel form: a P25 channel lists the TEKs of the key system picked in the same form", () => {
+	const m = empty();
+	const ks = newSystem(m, 2, "P25 Keys");
+	ks.trafficKeys = [{ id: 0x10, alg: 0x84, keyset: 1, sln: 1, kek: false, kekRead: false, key: "11".repeat(32) },
+		{ id: 0x20, alg: 0x84, keyset: 255, sln: 0xF000, kek: true, kekRead: true, key: "22".repeat(32) }];
+	m.systems.push(ks);
+	const c = newChannel({ name: "Secure", mode: "dmr", rxHz: 453100000, txHz: 458100000 });
+	m.channels.push(c);
+	numberAll(m);
+
+	let saved = null;
+	const form = openForm(channelForm(m, t, { features: "FM,DMR,P25,P25_KEYLOAD" }), c, (work) => (saved = work));
+	form.pick("mode", kindName(2));
+	assert.deepEqual(form.choices("k2.key"), ["editor.p25.clear"], "no key system: clear only");
+	form.pick("k2.system", "P25 Keys");
+	assert.deepEqual(form.choices("k2.key"), ["editor.p25.clear", "0010 · AES-256"], "the TEKs, not the KEK");
+	form.pick("k2.key", "0010 · AES-256");
+	form.save();
+	Object.assign(c, saved);
+	syncModes(m);
+	const back = decode(encode(m)).channels.find((x) => x.name === "Secure");
+	assert.equal(back.kind, 2);
+	assert.equal(back.system?.name, "P25 Keys");
+	assert.equal(back.params.key, (0x84 << 16) | 0x10);
+});
+
+test("system form: P25 keys typed in the table get an SLN, a loaded key keeps its keyset and algorithm", () => {
+	const m = empty();
+	const ks = newSystem(m, 2, "P25 Keys");
+	ks.trafficKeys = [{ id: 7, alg: 0x81, keyset: 3, sln: 0x42, kek: false, kekRead: false, flags: 0x20, key: "0102030405060708", slot: 0x1905 }];
+	m.systems.push(ks);
+	numberAll(m);
+	const form = openSystem(m, ks);
+	assert.deepEqual(form.heads().slice(0, 4), ["editor.p25.key_id", "editor.p25.algorithm", "editor.p25.kek", "editor.p25.key"]);
+	assert.ok(all(form.dlg, (e) => e.tagName === "SPAN" && e.textContent === "DES-OFB").length, "the loaded key's algorithm, shown");
+	form.dlg.find((e) => e.tagName === "BUTTON" && e.textContent === `+ ${t("editor.p25.add_key")}`).click();
+	const ids = all(form.dlg, (e) => e.tagName === "INPUT" && e.getAttribute("aria-label") === "editor.p25.key_id");
+	ids[1].value = "ABCD";
+	ids[1].dispatch("input");
+	// the new row's Generate: the loaded key's row is first
+	all(form.dlg, (e) => e.tagName === "BUTTON" && e.textContent === "editor.aes.generate")[1].click();
+	const kek = all(form.dlg, (e) => e.tagName === "INPUT" && e.getAttribute("aria-label") === "editor.p25.kek");
+	kek[1].checked = true;
+	kek[1].dispatch("change");
+	form.save();
+	assert.equal(form.dlg.open, false, "saved");
+	const [des, added] = ks.trafficKeys;
+	assert.deepEqual([des.id, des.alg, des.keyset, des.sln, des.flags, des.key, des.slot], [7, 0x81, 3, 0x42, 0x20, "0102030405060708", 0x1905]);
+	assert.deepEqual([added.id, added.alg, added.keyset, added.sln, added.kek], [0xABCD, 0x84, 1, 0xF000, true]);
+	assert.match(added.key, /^[0-9A-F]{64}$/);
+});

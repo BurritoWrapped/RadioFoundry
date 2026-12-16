@@ -371,6 +371,12 @@ silent.
   a slip costs nothing. Saving the channel as another mode removes its P25 settings: the radio asks first ("Save as
   FM?", "Save as DMR?", or "Unsaved Changes" for NXDN), and "No, keep editing" is the default. **Save as new channel** leaves the P25 channel as it is.
 - Scan stops on P25 channels and holds on a call you would hear there. Dual watch takes one as A or B.
+- A channel with an encryption key, set in the Codeplug Editor, transmits AES-256 encrypted with that key. The
+  talkgroup and your unit ID stay readable to every radio; the voice is readable only to radios that hold the key.
+  If the key isn't loaded in the radio, PTT is refused with "AES key or TX disabled". Right after the radio is
+  switched on, or after a long time transmitting, PTT can be refused for a moment with "AES: saving, try again";
+  release PTT and press it again. The channel still plays clear calls and any encrypted call whose key the radio
+  holds.
 
 ### P25 trunked channels
 

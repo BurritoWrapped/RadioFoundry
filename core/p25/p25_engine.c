@@ -207,7 +207,11 @@ void p25_engine_set(p25_engine_t *e, const p25_engine_cfg_t *cfg)
 	e->recheck = true;
 }
 
+#if CONFIG_P25_DECRYPT
+bool p25_engine_tx_prepare_crypt(p25_engine_t *e, const p25_tx_crypt_t *k)
+#else
 bool p25_engine_tx_prepare(p25_engine_t *e)
+#endif
 {
 	p25_lc_t lc = e->cfg.tx_lc;
 
@@ -217,9 +221,21 @@ bool p25_engine_tx_prepare(p25_engine_t *e)
 		lc.src = e->cfg.unit_id;
 		e->tx_stop = e->tx_ended = false;
 		p25_call_tx_begin(&e->tx, e->cfg.tx_nac, &lc, e->cfg.talkaround ? P25_SS_TALKAROUND : P25_SS_UNKNOWN);
+#if CONFIG_P25_DECRYPT
+		// An over that should be encrypted and can't be doesn't go out
+		if (k != NULL && !p25_call_tx_encrypt(&e->tx, k))
+			return false;
+#endif
 	}
 	return air_session_tx_prime(&e->session);
 }
+
+#if CONFIG_P25_DECRYPT
+bool p25_engine_tx_prepare(p25_engine_t *e)
+{
+	return p25_engine_tx_prepare_crypt(e, NULL);
+}
+#endif
 
 #if CONFIG_P25_TRUNK
 bool p25_engine_tx_burst(p25_engine_t *e, const uint8_t blk[P25_TSBK_BYTES])

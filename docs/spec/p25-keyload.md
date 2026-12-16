@@ -137,9 +137,11 @@ Removes every key of the P25 key system. The system record stays.
 
 ## 4. Storage
 
-Keys are traffic keys ([channel-modes.md](channel-modes.md) 5.4) of one **P25 key system**: system type 2, the
-reserved P25 conventional type. The first load creates it at the lowest free system number 0-7, named `P25 Keys`,
-listen only, no identity. Type 2 has no registry row yet, so the Codeplug Editor doesn't show the system.
+Keys are traffic keys ([channel-modes.md](channel-modes.md) 5.4) of one **P25 key system**: system type 2 of the
+registry ([channel-modes.md](channel-modes.md) 4, [p25-codeplug.md](p25-codeplug.md) 2.4). The first load creates it
+at the lowest free system number 0-7, named `P25 Keys`, transmit allowed, no identity; an existing one (the lowest
+numbered, as one the Codeplug Editor made) is used instead. The Codeplug Editor shows the system and its keys, and a
+conventional channel selects one of its traffic keys by ALGID and key ID.
 
 The P25 traffic key record:
 

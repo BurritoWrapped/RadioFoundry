@@ -61,6 +61,14 @@ void debuglink_view_p25(const radio_view_t *v, dl_text_t *t)
 		(unsigned)c.tx_syms);
 	dl_text(t, "p25.tx_failed=%u\np25.enc_dropped=%u\np25.sf_decrypted=%u\np25.mi_resync=%u\n",
 		(unsigned)c.tx_failed, (unsigned)c.enc_dropped, (unsigned)c.sf_decrypted, (unsigned)c.mi_resync);
+#if CONFIG_P25_DECRYPT
+	radio_p25_crypt_view_t cv;
+
+	// Encrypted transmit: the channel's algorithm and key ID (never the key), the MI reservation left, the overs
+	radio_p25_crypt_view(&cv);
+	dl_text(t, "p25.tx_alg=%u\np25.tx_kid=%u\np25.tx_keyed=%u\np25.mi_left=%u\np25.tx_enc=%u\np25.tx_enc_refused=%u\n",
+		cv.alg, cv.kid, cv.keyed, (unsigned)cv.left, (unsigned)c.tx_enc, (unsigned)c.tx_enc_refused);
+#endif
 #if CONFIG_IMBE
 	imbe_voice_stats_t vs;
 

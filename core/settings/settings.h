@@ -262,6 +262,9 @@ typedef struct {
 	// DMR AES: the end of the MI positions reserved for our overs (dmrAesSeq_t, dmr-voice.md 5.1; appended: an older
 	// record reads 0, no position yet). A restart starts here, past every position sent
 	uint32_t aes_mi_res;
+	// P25 encryption: the end of the MI positions reserved for our overs (p25_mi_seq_t, p25-encryption.md 7.1;
+	// appended: an older record reads 0, no position yet), the 64-bit MI as [0] its high half, [1] its low half
+	uint32_t p25_mi_res[2];
 } settings_t;
 
 // Pages: settings_t is stored as records of SETTINGS_PAGE_BYTES each (settings-store.md 2.1). Only the pages its size

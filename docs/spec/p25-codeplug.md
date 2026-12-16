@@ -11,7 +11,7 @@ runs a trunked channel (kind 3) the same way ([p25-trunking.md](p25-trunking.md)
 
 | Id | Kind | System type |
 |---|---|---|
-| 2 | P25 conventional | reserved: a conventional system that holds identity and keys, laid out with encryption |
+| 2 | P25 conventional | P25 key system: the traffic keys conventional channels select (2.4) |
 | 3 | P25 trunked | P25 trunked system |
 
 ## 1. Radio-wide record (kind 2)
@@ -27,17 +27,22 @@ narrowest one set counts. The radio-wide one is also the VFO's.
 
 ## 2. Conventional channel (kind 2)
 
-The tag ([channel-modes.md](channel-modes.md) 2): no system, flag bit 0 transmit allowed. The parameter block:
+The tag ([channel-modes.md](channel-modes.md) 2): flag bit 0 transmit allowed; the system, if any, is the P25 key
+system (2.4). The parameter block:
 
 | Offset | Size | Field |
 |---|---|---|
 | 0 | 1 | Bits 0-1 squelch: 0 normal (every call of the RX NAC), 1 selective (2.1); 2 and 3 read as normal. Bits 2-7: 0 |
 | 1 | 2 | RX NAC: bit 15 set = bits 11-0 hold the NAC, 0xF7E = any NAC; clear = 0x293. Bits 12-14: 0 |
 | 3 | 2 | TX NAC: the same encoding; clear = the RX NAC, 0x293 when the RX NAC is any |
+| 5 | 1 | ALGID of the channel's traffic key (2.4); 0x80, 0x00 and 0xFF = none, a clear channel |
+| 6 | 2 | Key ID of the channel's traffic key; 0 on a clear channel |
 
 A zeroed block, or none, is normal squelch on NAC 0x293 both ways; with the tag's flag bit 0 clear, receive only.
-0xF7F is refused as an RX NAC (read as 0x293), and 0xF7E and 0xF7F as a TX NAC (read as the default). Encryption
-fields (algorithm and key ID, selecting a traffic key of a system of type 2) are appended later.
+0xF7F is refused as an RX NAC (read as 0x293), and 0xF7E and 0xF7F as a TX NAC (read as the default). A block shorter
+than 8 octets (one written before the key fields) is a clear channel. Any other ALGID is kept as stored; whether the
+radio can use it is the radio core's concern ([p25-encryption.md](p25-encryption.md)). The firmware writes all 8
+octets, a clear channel as 0x80 and key ID 0.
 
 The base record carries:
 
@@ -79,7 +84,8 @@ A P25 channel the radio saves (a VFO in P25 stored as a channel, a mode changed 
 system, transmit allowed from the channel and a full parameter block: the RX and TX NAC, and the squelch selective
 where the settings name a talk group to hear, else normal. Its contact is the stored contact of the talk target, if
 any (else none: talk group 1). Talkaround on sets the direct-mode bit; automatic and off leave it clear (automatic, 2.2).
-A session unit ID is not stored. Editing a channel that is P25 already rewrites its record and lets the tag follow,
+A session unit ID is not stored. A channel saved from the radio's settings keeps the key it held (clear on a
+channel that was not P25). Editing a channel that is P25 already rewrites its record and lets the tag follow,
 the block kept byte for byte; a copy at another number takes the source's tag ([channel-modes.md](channel-modes.md)
 2.4). When the channel editor changed the NAC ([ui.md](ui.md) 2.1), the record is written as the safe stand-in and
 the tag follows it, then the edited NACs and the squelch as read are written over the front of its block
@@ -88,6 +94,35 @@ stay, and under a tag with the base-record flag the record keeps its own mode. A
 edited NACs in place of the settings'. A channel the editor's Mode row made P25 is written the same way with a new
 tag and block: NAC 0x293 both ways (unless edited), squelch normal, its talk target and talkaround as the editor shows
 them.
+
+### 2.4 Keys: the P25 key system (type 2)
+
+A keyed channel's traffic key is a traffic key ([channel-modes.md](channel-modes.md) 5.4) of the P25 key system: a
+system of type 2, built with `CONFIG_P25_KEYLOAD`. The system record is the generic header
+([channel-modes.md](channel-modes.md) 7.1) with an empty type block: the system has no identity of its own and no
+system channels. Its transmit flag works as [channel-modes.md](channel-modes.md) 7.1 gives: clear (listen only), a
+channel whose tag names the system never transmits. The keyloader and the Codeplug Editor create the system with
+transmit allowed.
+
+The key is the system's traffic key whose ALGID and key ID match the channel's block, not a key encryption key. The
+system is the one the channel's tag names when that is a type 2 system; otherwise (no system, or another type) the
+lowest numbered type 2 system. One P25 key system is the normal case: the keyloader ([p25-keyload.md](p25-keyload.md)
+4) creates it on its first load and the Codeplug Editor shows and fills the same one.
+
+The P25 traffic key record extends the generic one:
+
+| Offset | Size | Field |
+|---|---|---|
+| 0 | 1 | System |
+| 1 | 1 | ALGID |
+| 2 | 2 | Key ID, little endian |
+| 4 | 1 | Flags: bit 4 key encryption key (KEK); bits 0-3 and 5-7 written 0 |
+| 5 | 1 | Keyset ID; the Codeplug Editor writes 1 |
+| 6 | 2 | Storage location number (SLN), little endian; 0xF000-0xFFFF are KEKs |
+| 8 | L | The key: 32 octets for AES-256 (ALGID 0x84) |
+
+The keys are secrets ([channel-modes.md](channel-modes.md) 8). A channel whose key is missing receives as any channel
+does (a call encrypted with a held key is decrypted, a clear call plays) and refuses PTT.
 
 ## 3. Trunked system (type 3)
 

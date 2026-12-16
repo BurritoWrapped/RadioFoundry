@@ -234,6 +234,15 @@ typedef struct {
 	bool ending;
 	uint16_t nsyms, ready, sent;	// of the unit in hand: its length, how far it is final, how far it went out
 	uint8_t unit[P25_UNIT_BYTES_MAX];
+#if CONFIG_P25_DECRYPT
+	// An encrypted over (p25_call_tx_encrypt): the caller's key and the keystream of the superframe in hand, NULL =
+	// clear. The key stays outside, so the memory P25 runs in grows by a pointer, not by a key schedule
+	p25_crypt_t *crypt;
+	p25_mi_t mi;		// the superframe in hand's MI
+	uint32_t sf, sf_max;	// superframes begun; the most the over may use (its MI reservation)
+	uint16_t kid;
+	uint8_t alg;
+#endif
 } p25_call_tx_t;
 
 void p25_call_tx_begin(p25_call_tx_t *t, uint16_t nac, const p25_lc_t *lc, uint8_t ss);
@@ -248,6 +257,21 @@ void p25_call_tx_voice(p25_call_tx_t *t, const uint8_t imbe[P25_IMBE_BYTES]);
 void p25_call_tx_end(p25_call_tx_t *t, const uint8_t silence[P25_IMBE_BYTES]);
 // True once the terminator's last symbol went out
 bool p25_call_tx_done(const p25_call_tx_t *t);
+#if CONFIG_P25_DECRYPT
+// An encrypted over (TIA-102.AAAD, docs/spec/p25-encryption.md 7): crypt holds the key (p25_crypt_init), mi is the
+// first superframe's MI, sf_max the superframes the over may use; the over ends early with a terminator at that
+// many, never going on in the clear. Link control stays clear, so other radios still see the talk group
+typedef struct {
+	p25_crypt_t *crypt;
+	uint16_t kid;
+	p25_mi_t mi;
+	uint32_t sf_max;
+} p25_tx_crypt_t;
+
+// Right after p25_call_tx_begin, before any symbol goes out. False: no key in crypt, a zero MI or no superframe
+// allowed: the over must not go out
+bool p25_call_tx_encrypt(p25_call_tx_t *t, const p25_tx_crypt_t *k);
+#endif
 #if CONFIG_P25_TRUNK
 // A unit the caller made in t->unit (nsyms symbols, an inbound trunking block): sent alone, then done
 void p25_call_tx_single(p25_call_tx_t *t, uint16_t nsyms);

@@ -245,17 +245,34 @@ static void tx_unit(p25_call_tx_t *t, uint8_t state)
 	t->state = state;
 	t->sent = 0;
 	t->nvoice = 0;
+#if CONFIG_P25_DECRYPT
+	// An encrypted over at the end of its MI reservation: a terminator in place of the next superframe
+	if (state == TX_LDU1 && t->crypt != NULL && t->sf >= t->sf_max) {
+		state = TX_TERM;
+		t->state = state;
+		t->ending = true;
+	}
+#endif
 	if (state == TX_HDU) {
 		uint8_t hdr[P25_HDR_BYTES] = { 0 };	// no message indicator: clear voice
 
 		hdr[10] = P25_ALGID_CLEAR;
+#if CONFIG_P25_DECRYPT
+		if (t->crypt != NULL) {
+			// The IV: the first superframe's MI, with the algorithm and key ID (AAAD 5.2)
+			p25_crypt_mi_to_air(t->mi, hdr);
+			hdr[10] = t->alg;
+			hdr[11] = (uint8_t)(t->kid >> 8);
+			hdr[12] = (uint8_t)t->kid;
+		}
+#endif
 		hdr[13] = (uint8_t)(t->tgid >> 8);
 		hdr[14] = (uint8_t)t->tgid;
 		t->nsyms = t->ready = P25_HDU_SYMS;
 		p25_unit_begin(t->unit, t->nsyms, t->nac, P25_DUID_HDU, t->ss);
 		p25_hdu_put(t->unit, hdr);
 	} else if (state == TX_LDU1 || state == TX_LDU2) {
-		static const uint8_t lsd[2] = { 0, 0 };
+		uint8_t lsd[2] = { 0, 0 };
 
 		// Nothing of an LDU goes out before its first voice frame: an end that comes first sends the terminator
 		// right after the LDU before (8.2.2), not an LDU of silence
@@ -263,13 +280,35 @@ static void tx_unit(p25_call_tx_t *t, uint8_t state)
 		t->ready = 0;
 		p25_unit_begin(t->unit, t->nsyms, t->nac, state == TX_LDU1 ? P25_DUID_LDU1 : P25_DUID_LDU2, t->ss);
 		if (state == TX_LDU1) {
-			p25_ldu_lc_put(t->unit, t->lc);
+#if CONFIG_P25_DECRYPT
+			// A superframe starts: the header's MI for the first, the MI the LDU2 before sent for the rest
+			if (t->crypt != NULL) {
+				if (t->sf != 0)
+					t->mi = p25_crypt_mi_next(t->mi);
+				p25_crypt_superframe(t->crypt, t->mi);
+				t->sf++;
+			}
+#endif
+			p25_ldu_lc_put(t->unit, t->lc);	// clear (P flag 0): the talk group stays visible
 		} else {
 			uint8_t es[P25_ES_BYTES] = { 0 };
 
 			es[9] = P25_ALGID_CLEAR;
+#if CONFIG_P25_DECRYPT
+			if (t->crypt != NULL) {
+				// The next superframe's MI (AAAD 5.2): a late entry needs nothing before it
+				p25_crypt_mi_to_air(p25_crypt_mi_next(t->mi), es);
+				es[9] = t->alg;
+				es[10] = (uint8_t)(t->kid >> 8);
+				es[11] = (uint8_t)t->kid;
+			}
+#endif
 			p25_ldu_es_put(t->unit, es);
 		}
+#if CONFIG_P25_DECRYPT
+		if (t->crypt != NULL)
+			p25_crypt_lsd(t->crypt, state == TX_LDU2, lsd);
+#endif
 		p25_ldu_lsd_put(t->unit, lsd);
 	} else if (state == TX_TERM) {
 		t->nsyms = t->ready = P25_TDU_SYMS;
@@ -288,6 +327,24 @@ void p25_call_tx_begin(p25_call_tx_t *t, uint16_t nac, const p25_lc_t *lc, uint8
 	p25_lc_build(lc, t->lc);
 	tx_unit(t, TX_HDU);
 }
+
+#if CONFIG_P25_DECRYPT
+bool p25_call_tx_encrypt(p25_call_tx_t *t, const p25_tx_crypt_t *k)
+{
+	t->crypt = NULL;
+	if (k == NULL || k->crypt == NULL || !p25_crypt_supported(k->crypt->alg) || k->mi == 0 || k->sf_max == 0 ||
+	    t->state != TX_HDU || t->sent != 0)
+		return false;
+	t->crypt = k->crypt;
+	t->alg = k->crypt->alg;
+	t->kid = k->kid;
+	t->mi = k->mi;
+	t->sf = 0;
+	t->sf_max = k->sf_max;
+	tx_unit(t, TX_HDU);	// again, with the encryption sync
+	return true;
+}
+#endif
 
 uint16_t p25_call_tx_ready(const p25_call_tx_t *t, uint16_t *first)
 {
@@ -326,6 +383,18 @@ void p25_call_tx_voice(p25_call_tx_t *t, const uint8_t imbe[P25_IMBE_BYTES])
 {
 	if (!p25_call_tx_wants_voice(t))
 		return;
+#if CONFIG_P25_DECRYPT
+	if (t->crypt != NULL) {
+		uint8_t v[P25_IMBE_BYTES];
+
+		memcpy(v, imbe, sizeof v);
+		p25_crypt_voice(t->crypt, (uint8_t)((t->state == TX_LDU2 ? P25_VOICE_FRAMES : 0) + t->nvoice), v);
+		p25_ldu_voice_put(t->unit, t->nvoice, v);
+		t->nvoice++;
+		t->ready = p25_ldu_voice_sym(t->nvoice);
+		return;
+	}
+#endif
 	p25_ldu_voice_put(t->unit, t->nvoice, imbe);
 	t->nvoice++;
 	t->ready = p25_ldu_voice_sym(t->nvoice);

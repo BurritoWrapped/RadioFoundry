@@ -232,14 +232,17 @@ function trafficFields({ t, h, button }, system, traffic) {
 		const body = hidden && has ? t("editor.modes.secret_set") : cell(h, t, col, row, hidden);
 		if (!col.generate) return body;
 		return h("span", {}, body, button(t("editor.aes.generate"), () => {
-			row._text = { ...row._text, [col.key]: col.generate() };
+			row._text = { ...row._text, [col.key]: col.generate(row) };
 			draw();
 		}, { quiet: true }));
 	};
 	const draw = () => {
 		add.disabled = rows.length >= traffic.max;
 		tbody.replaceChildren(...rows.map((row, i) => h("tr", {},
-			...traffic.columns.map((col) => h("td", {}, col.secret ? secretCell(col, row) : cell(h, t, col, row, false))),
+			...traffic.columns.map((c) => {
+				const col = forRow(c, row);
+				return h("td", {}, col.secret ? secretCell(col, row) : cell(h, t, col, row, false));
+			}),
 			h("td", {}, button(t("editor.modes.remove_row"), () => {
 				rows.splice(i, 1);
 				draw();
@@ -262,18 +265,26 @@ function trafficFields({ t, h, button }, system, traffic) {
 		{ type: "custom", key: "trafficKeys", render: () => table, parse: (form) => {
 			const errors = [], keys = [], ids = new Set();
 			for (const row of rows) {
-				const key = { slot: row.slot, flags: row.flags };
-				for (const col of traffic.columns) {
+				// the fields no column shows (a loaded key's keyset) go with it
+				const { _text, ...key } = row;
+				for (const c of traffic.columns) {
+					const col = forRow(c, row);
+					if (col.fixed) continue;
+					if (col.type === "bool") {
+						key[col.key] = !!row[col.key];
+						continue;
+					}
 					const raw = row._text?.[col.key] ?? formatSpec(col, row[col.key], t);
 					const result = raw.trim() ? parseSpec(col, raw, t) : { error: blank(col) };
 					if (result.error) errors.push(`${label(t, col.label)}: ${result.error}`);
 					else key[col.key] = result.value;
 				}
-				if (key.id != null && ids.has(key.id)) errors.push(t("editor.nxdn.duplicate_key", { id: key.id }));
-				ids.add(key.id);
+				const unique = traffic.unique ? traffic.unique(key) : key.id;
+				if (key.id != null && ids.has(unique)) errors.push(t("editor.nxdn.duplicate_key", { id: formatSpec(traffic.columns[0], key.id, t) }));
+				ids.add(unique);
 				keys.push(key);
 			}
-			if (!errors.length) form.trafficKeys = keys;
+			if (!errors.length) form.trafficKeys = traffic.complete ? traffic.complete(keys) : keys;
 			return errors;
 		} },
 	];
@@ -374,7 +385,12 @@ function entryTables(api, s, restricted) {
 }
 
 // One cell's input: a checkbox, a select, or text kept as typed until Save parses it
+// A traffic-key column for one row: its octet count may depend on the row (a key's algorithm)
+const forRow = (col, row) => (typeof col.bytes === "function" ? { ...col, bytes: col.bytes(row) } : col);
+
 function cell(h, t, col, r, masked = false) {
+	// a column the user doesn't edit: its text from the row
+	if (col.fixed) return h("span", {}, col.format(r));
 	if (col.type === "bool") {
 		const box = h("input", { type: "checkbox", "aria-label": label(t, col.label) });
 		box.checked = !!r[col.key];

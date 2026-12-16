@@ -197,6 +197,124 @@ static p25p2_stats_t p2_total;		// its counters, kept between voice channels
 #define P2_ON	false
 #endif
 
+#if CONFIG_P25_DECRYPT
+#include "p25/p25_keystore.h"
+#include "radio/radio.h"
+#include "settings/settings.h"
+
+// Encrypted transmit on a stored conventional channel with a key (docs/spec/p25-encryption.md 7). The channel's key
+// is named by radio_p25_params; its octets are read at PTT and held only for the over (tx_key, wiped at its end).
+// The key schedule lives here, not in p25_mem_t: memory a vocoder lends stays the size it was
+static uint8_t tx_alg = P25_ALGID_CLEAR;	// the channel in force's ALGID, P25_ALGID_CLEAR = transmits in the clear
+static uint16_t tx_kid;
+static p25_crypt_t tx_key;		// the over in progress's key and keystream
+static bool tx_keyed;			// an over took an MI from mi_seq, not settled yet
+static p25_mi_seq_t mi_seq;		// the radio's MI sequence, every key
+
+// The key the channel names, as its octets. False: no such key, or an algorithm or length we can't send
+static bool tx_key_get(uint8_t key[P25_CRYPT_KEY_MAX])
+{
+	int n;
+
+	if (!p25_crypt_supported(tx_alg))
+		return false;
+	n = p25_keystore_tek(tx_alg, tx_kid, key, P25_CRYPT_KEY_MAX);
+	return n > 0 && (unsigned)n == p25_crypt_key_len(tx_alg);
+}
+
+// The over that took an MI is over: the sequence moves past the superframes it used, and its key goes
+static void tx_settle(void)
+{
+	if (tx_keyed) {
+		p25_mi_seq_settle(&mi_seq, mem != NULL ? mem->eng.tx.sf : 0u);
+		tx_keyed = false;
+	}
+	p25_crypt_clear(&tx_key);
+}
+
+static p25_mi_t mi_saved(uint32_t hi, uint32_t lo)
+{
+	return (p25_mi_t)hi << 32 | lo;
+}
+
+void radio_p25_crypt_start(const uint32_t saved[2])
+{
+	p25_mi_seq_start(&mi_seq, mi_saved(saved[0], saved[1]));	// TX waits for the next reservation
+}
+
+uint8_t radio_p25_tx_deny(void)
+{
+	uint8_t key[P25_CRYPT_KEY_MAX];
+	bool have;
+
+	if (tx_alg == P25_ALGID_CLEAR || radio_p25_trunked())
+		return TXDENY_NONE;
+	have = tx_key_get(key);
+	dmrAesWipe(key, sizeof key);
+	if (!have)
+		return TXDENY_AES_KEY;
+	return mi_seq.left == 0 ? TXDENY_AES_WAIT : TXDENY_NONE;
+}
+
+void radio_p25_crypt_poll(uint32_t own_id, uint32_t now_ms)
+{
+	uint32_t hi = SETTINGS_FIELD(p25_mi_res[0]), lo = SETTINGS_FIELD(p25_mi_res[1]);
+	p25_mi_t stored = mi_saved(hi, lo);
+
+	if (radio_p25_tx_state() != AIR_TX_IDLE)
+		return;
+	tx_settle();
+	if (mi_seq.pending != 0) {
+		if (stored != mi_seq.pending) {
+			p25_mi_seq_drop_pending(&mi_seq);	// overwritten by a restore: ask again
+		} else if (settings_u32_is_saved(offsetof(settings_t, p25_mi_res[0]), hi) &&
+			   settings_u32_is_saved(offsetof(settings_t, p25_mi_res[1]), lo)) {
+			p25_mi_seq_reserved(&mi_seq, stored);
+		}
+		return;
+	}
+	// Repair a restored reservation even off encrypted channels, without rewinding or allocating positions
+	if (mi_seq.end != 0 && stored != mi_seq.end) {
+		settings_t *st = settings_begin();
+		st->p25_mi_res[0] = (uint32_t)(mi_seq.end >> 32);
+		st->p25_mi_res[1] = (uint32_t)mi_seq.end;
+		settings_end(now_ms);
+		return;
+	}
+	if (tx_alg == P25_ALGID_CLEAR || radio_p25_trunked())
+		return;
+	if (mi_seq.next == 0) {
+		uint8_t key[P25_CRYPT_KEY_MAX];
+		hal_chip_t chip;
+
+		if (!tx_key_get(key)) {
+			dmrAesWipe(key, sizeof key);
+			return;
+		}
+		memset(&chip, 0, sizeof(chip));
+		if (board.system == NULL || board.system->chip == NULL || !board.system->chip(&chip))
+			memset(chip.uid, 0, sizeof(chip.uid));
+		mi_seq.next = p25_mi_seq_seed(key, chip.uid, own_id, now_ms);
+		dmrAesWipe(key, sizeof key);
+	}
+	p25_mi_t r = p25_mi_seq_reserve(&mi_seq);
+	if (r != 0) {
+		settings_t *st = settings_begin();
+		st->p25_mi_res[0] = (uint32_t)(r >> 32);
+		st->p25_mi_res[1] = (uint32_t)r;
+		settings_end(now_ms);
+	}
+}
+
+void radio_p25_crypt_view(radio_p25_crypt_view_t *out)
+{
+	out->alg = tx_alg;
+	out->kid = tx_kid;
+	out->left = mi_seq.left;
+	out->keyed = tx_keyed;
+}
+#endif
+
 // The Phase 1 engine: NULL while P25 is off or on a Phase 2 voice channel (its memory is the slot's receiver's then)
 static p25_engine_t *engine(void)
 {
@@ -378,6 +496,10 @@ void radio_p25_params(const channel_t *ch, uint16_t number, uint32_t own_id, p25
 
 	memset(cfg, 0, sizeof(*cfg));
 	cfg->silence = SILENCE;
+#if CONFIG_P25_DECRYPT
+	tx_alg = P25_ALGID_CLEAR;
+	tx_kid = 0;
+#endif
 	if (number != 0 && p25_conv_load(number, ch, &cc)) {
 		// A stored P25 channel (docs/spec/p25-codeplug.md 2). Selective: its talk group, everyone and unit calls to
 		// us; a channel that calls a unit or everyone keeps only the last two
@@ -388,6 +510,10 @@ void radio_p25_params(const channel_t *ch, uint16_t number, uint32_t own_id, p25
 		cfg->unit_id = (set.unit_id != 0 ? set.unit_id : cc.unit_id) & 0xFFFFFFu;
 		talk_lc(&cfg->tx_lc, cc.target_unit, cc.target);
 		cfg->talkaround = cc.talkaround;
+#if CONFIG_P25_DECRYPT
+		tx_alg = cc.conv.algid;		// (P25_ALGID_CLEAR for a clear channel, p25_conv_decode)
+		tx_kid = cc.conv.key_id;
+#endif
 		return;
 	}
 	cfg->rx_nac = set.rx_nac;
@@ -1076,6 +1202,9 @@ bool radio_p25_begin(const channel_t *ch, uint16_t number, uint32_t own_id)
 			     CONFIG_IMBE && !ch->rx_only && (p25_engine_fit(board.air) & AIR_FIT_TX) != 0,
 			     ch->accept_bad_crc, &cfg);
 		ttx = (mem->trunk.cfg.flags & P25_FOLLOW_TX) != 0;
+#if CONFIG_P25_DECRYPT
+		tx_alg = P25_ALGID_CLEAR;	// a trunked channel transmits in the clear
+#endif
 	} else
 #endif
 		radio_p25_params(ch, number, own_id, &cfg);
@@ -1178,6 +1307,10 @@ void radio_p25_end(void)
 		p25_engine_view(&mem->eng, &ev);
 		count(&ev);
 	}
+#if CONFIG_P25_DECRYPT
+	tx_settle();		// (an over cut off by the channel change counts what it began)
+	tx_alg = P25_ALGID_CLEAR;
+#endif
 	if (!radio_p25_trunked())
 		conv_keep();
 #if CONFIG_P25_TRUNK
@@ -1376,9 +1509,42 @@ bool radio_p25_tx_prepare(void)
 		trunk_tx_nac(mem);
 	}
 #endif
+#if CONFIG_P25_DECRYPT
+	bool ok, idle = p25_engine_tx_state(&mem->eng) == AIR_TX_IDLE;
+
+	if (idle)
+		tx_settle();
+	if (idle && tx_alg != P25_ALGID_CLEAR && !radio_p25_trunked()) {
+		// The channel's key, read now (a key loaded since the channel was picked counts), and a fresh MI. Without
+		// both the over doesn't go out: never in the clear on a channel with a key
+		uint8_t key[P25_CRYPT_KEY_MAX];
+		p25_tx_crypt_t k = { .crypt = &tx_key, .kid = tx_kid };
+
+		ok = tx_key_get(key) && p25_crypt_init(&tx_key, tx_alg, key, p25_crypt_key_len(tx_alg));
+		dmrAesWipe(key, sizeof key);
+		if (ok) {
+			k.mi = p25_mi_seq_take(&mi_seq, &k.sf_max);
+			tx_keyed = k.mi != 0;
+			ok = tx_keyed;
+		}
+		ok = ok && p25_engine_tx_prepare_crypt(&mem->eng, &k);
+		if (ok) {
+			stats.tx_enc++;
+		} else {
+			stats.tx_enc_refused++;
+			tx_settle();
+		}
+	} else {
+		ok = p25_engine_tx_prepare(&mem->eng);
+	}
+	if (!ok) {
+		return false;
+	}
+#else
 	if (!p25_engine_tx_prepare(&mem->eng)) {
 		return false;
 	}
+#endif
 	voice_tx(true);
 	modem_pcm_tx(true);
 	return true;
@@ -1427,6 +1593,9 @@ void radio_p25_tx_clear(void)
 		p25_engine_tx_clear(e);
 		modem_pcm_tx(false);	// the engine is off the air: the board's tx_off has run
 	}
+#if CONFIG_P25_DECRYPT
+	tx_settle();
+#endif
 }
 
 static bool p25_tx_failed(void)

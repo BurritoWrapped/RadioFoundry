@@ -42,6 +42,11 @@ void p25_conv_decode(const uint8_t *b, int len, p25_conv_t *out)
 	}
 	out->rx_nac = rx;
 	out->tx_nac = tx;
+	// The key (2): ALGID and key ID together, else none. 0x00 and 0xFF are what a zeroed or erased block holds
+	uint8_t alg = len >= 8 ? b[5] : (uint8_t)P25_ALGID_CLEAR;
+	bool keyed = alg != 0x00u && alg != 0xFFu && alg != P25_ALGID_CLEAR;
+	out->algid = keyed ? alg : (uint8_t)P25_ALGID_CLEAR;
+	out->key_id = keyed ? rd16(b, len, 6) : 0u;
 }
 
 void p25_conv_encode(const p25_conv_t *c, uint8_t out[P25_CP_CONV_LEN])
@@ -50,6 +55,9 @@ void p25_conv_encode(const p25_conv_t *c, uint8_t out[P25_CP_CONV_LEN])
 	uint16_t tx_dflt = c->rx_nac == P25_NAC_ANY ? P25_NAC_DEFAULT : c->rx_nac;
 	wr16(&out[1], c->rx_nac == P25_NAC_DEFAULT ? 0u : (uint16_t)(P25_CP_NAC_SET | (c->rx_nac & 0x0FFFu)));
 	wr16(&out[3], c->tx_nac == tx_dflt ? 0u : (uint16_t)(P25_CP_NAC_SET | (c->tx_nac & 0x0FFFu)));
+	bool keyed = c->algid != 0x00u && c->algid != 0xFFu && c->algid != P25_ALGID_CLEAR;
+	out[5] = keyed ? c->algid : (uint8_t)P25_ALGID_CLEAR;
+	wr16(&out[6], keyed ? c->key_id : 0u);
 }
 
 uint32_t p25_unit_id_decode(const uint8_t *b, int len, uint32_t dmr_id)
@@ -132,6 +140,13 @@ bool p25_conv_save(uint16_t number, const channel_t *ch, const p25_conv_t *conv)
 {
 	channel_t c = *ch;
 	uint8_t blk[P25_CP_CONV_LEN];
+	p25_conv_t k = *conv;
+	p25_conv_t was;
+	// A caller that knows no key (the radio's own settings) keeps the one the channel holds
+	if (k.algid == P25_CP_ALGID_KEEP && p25_conv_params(number, ch, &was)) {
+		k.algid = was.algid;
+		k.key_id = was.key_id;
+	}
 	// A channel of the kind already keeps the system it names
 	uint8_t system = ch->kind == CODEPLUG_KIND_P25 ? ch->system : CODEPLUG_SYSTEM_NONE;
 	codeplug_tag_t t = { .kind = CODEPLUG_KIND_P25, .system = system, .flags = ch->rx_only ? 0u : CODEPLUG_TAG_TX };
@@ -141,7 +156,7 @@ bool p25_conv_save(uint16_t number, const channel_t *ch, const p25_conv_t *conv)
 	c.system = system;
 	c.mode = RADIO_MODE_DMR;
 	c.rx_only = true;
-	p25_conv_encode(conv, blk);
+	p25_conv_encode(&k, blk);
 	// A tag of the kind that followed the record keeps its fallback, its other flags and what it stores after this
 	// block (an editor's or a later firmware's); else a new one
 	return codeplug_set_channel(number, &c) && (codeplug_tag_rewrite(number, c.name, &t, blk, sizeof blk) ||

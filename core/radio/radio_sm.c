@@ -1722,6 +1722,14 @@ static uint8_t tx_check(const radio_sm_t *sm)
 			return deny;
 	}
 #endif
+#if CONFIG_P25_DECRYPT
+	// A P25 channel with a key: refused without the key or a saved MI reservation, never sent in the clear
+	if (ch->kind == CODEPLUG_KIND_P25) {
+		uint8_t deny = radio_p25_tx_deny();
+		if (deny != TXDENY_NONE)
+			return deny;
+	}
+#endif
 	if (trunk) {
 		// Its tag's receive only, the system's listen only, or no follower with a transmit side (p25-trunking.md 7)
 #if CONFIG_P25_TRUNK
@@ -9034,6 +9042,9 @@ void radio_sm_init(radio_sm_t *sm, uint32_t now_ms)
 #if CONFIG_DMR_AES
 	radio_aes_start(st.aes_mi_res);
 #endif
+#if CONFIG_P25_DECRYPT
+	radio_p25_crypt_start(st.p25_mi_res);
+#endif
 #if CONFIG_SFR
 	direct_sm = sm;
 	if (board.radio->dmr_direct_query != NULL) {
@@ -10586,6 +10597,10 @@ void radio_sm_poll(radio_sm_t *sm, uint32_t now_ms)
 #if CONFIG_DMR_AES
 	if (!sm->ptt && sm->view.state != RS_TX && !dmr_tx_phase(dmr_call_view()->phase))
 		radio_aes_poll(&sm->view.ch, sm->own_id, now_ms);
+#endif
+#if CONFIG_P25_DECRYPT
+	if (!sm->ptt && sm->view.state != RS_TX)
+		radio_p25_crypt_poll(sm->own_id, now_ms);
 #endif
 #if CONFIG_BEEP
 	bool shared = voice_streaming();

@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 The RadioFoundry Authors
-// The P25 mode modules of the Codeplug Editor (docs/spec/p25-codeplug.md): kind 2 (conventional), kind 3 (trunked)
-// and system type 3 on the channel-mode layer (channelmodes.js). Bytes to fields and back, and the fields the pages
+// The P25 mode modules of the Codeplug Editor (docs/spec/p25-codeplug.md): kind 2 (conventional), kind 3 (trunked),
+// system type 2 (the P25 key system, docs/spec/p25-keyload.md 4) and system type 3 on the channel-mode layer
+// (channelmodes.js). Bytes to fields and back, and the fields the pages
 // show, as data. Talk targets are the contact list's: a group contact is a talk group, a private one a unit.
 
-import { u8, u16, u24, u32, s8, put16, put24, put32, grow } from "./modebytes.js";
+import { u8, u16, u24, u32, s8, put16, put24, put32, grow, hex as hexBytes, unhex } from "./modebytes.js";
 
 export const NAC_DEFAULT = 0x293, NAC_ANY = 0xF7E, NAC_REPEAT_ANY = 0xF7F, NAC_SET = 0x8000;
 export const UNIT_MAX = 0xFFFFFE;
@@ -36,6 +37,51 @@ function tgRange(c, problem) {
 	if (tg && tg.type === "group" && tg.id > 0xFFFF) problem.warn("contact", "p25_tg_range");
 }
 
+// --- Keys (p25-keyload.md 4) ---
+
+export const P25_KEY_SYSTEM = 2, ALGID_CLEAR = 0x80, ALGID_AES256 = 0x84;
+export const KEY_FLAG_KEK = 0x10;
+// The keyset and SLN ranges of keys typed in the editor (KFDtool's keep what it loaded): TEKs 1-4095, KEKs F000-FFFF
+export const EDITOR_KEYSET = 1, TEK_SLN = [1, 4095], KEK_SLN = [0xF000, 0xFFFF];
+const KEY_REC_HDR = 8;
+// The algorithms a loaded key may carry: name and key length. The radio encrypts and decrypts AES-256 only; the editor
+// offers only that for a new key
+const ALGS = { 0x81: ["DES-OFB", 8], 0x83: ["TDEA", 24], 0x84: ["AES-256", 32], 0x89: ["AES-128", 16], 0xAA: ["ADP", 5] };
+
+export const algName = (alg) => ALGS[alg]?.[0] ?? `ALGID ${hex(alg, 2)}`;
+// A key's length in octets: its algorithm's, else the length it was read with
+export const keyLen = (k) => ALGS[k.alg ?? ALGID_AES256]?.[1] ?? (k.key ? k.key.length / 2 : 32);
+export const randomKey = (n, rng = globalThis.crypto) => hexBytes(rng.getRandomValues(new Uint8Array(n)));
+
+// A channel's key, as its params hold it: ALGID and key ID in one number, null for clear
+// An ALGID a channel may name: not clear, and not 00 or FF
+const keyAlg = (alg) => alg !== ALGID_CLEAR && alg !== 0 && alg !== 0xFF;
+export const channelKey = (alg, id) => ((alg & 0xFF) << 16) | (id & 0xFFFF);
+export const keyText = (k) => `${hex(k & 0xFFFF, 4)} · ${algName(k >>> 16)}`;
+
+// The keys a channel on system s may transmit with: its TEKs (KEKs only wrap keys), as channel keys, sorted
+export function channelKeys(s) {
+	if (!s || typeof s !== "object") return [];
+	const ks = (s.trafficKeys ?? []).filter((k) => !k.kek && Number.isInteger(k.id)).map((k) => channelKey(k.alg ?? ALGID_AES256, k.id));
+	return [...new Set(ks)].sort((a, b) => a - b);
+}
+
+// Keys given an SLN where they need one: a new key (none yet) and a key whose KEK box changed since it was read take
+// the lowest SLN no other key holds, in their range; every other key keeps what it has
+export function assignSlns(keys) {
+	const needs = (k) => k.sln == null || (k.kekRead != null && !!k.kek !== k.kekRead);
+	const used = new Set(keys.filter((k) => !needs(k)).map((k) => k.sln));
+	return keys.map((k) => {
+		if (!needs(k)) return k;
+		const [lo, hi] = k.kek ? KEK_SLN : TEK_SLN;
+		let sln = lo;
+		while (sln <= hi && used.has(sln)) sln++;
+		if (sln > hi) throw new Error("No free P25 SLN");
+		used.add(sln);
+		return { ...k, alg: k.alg ?? ALGID_AES256, keyset: k.keyset ?? EDITOR_KEYSET, sln, kek: !!k.kek, kekRead: !!k.kek };
+	});
+}
+
 // --- Conventional channel (2) ---
 
 export function decodeConv(b) {
@@ -45,14 +91,21 @@ export function decodeConv(b) {
 	const txDflt = rx === NAC_ANY ? NAC_DEFAULT : rx;
 	let tx = nacField(u16(b, 3), txDflt);
 	if (tx === NAC_ANY || tx === NAC_REPEAT_ANY) tx = txDflt;
-	return { squelch: sq === 1 ? 1 : 0, rxNac: rx, txNac: tx };
+	const out = { squelch: sq === 1 ? 1 : 0, rxNac: rx, txNac: tx };
+	// the key (offset 5 ALGID, 6 key ID), only when there is one: a block too short to hold it is clear, and so are
+	// ALGIDs 00 and FF (an erased or zeroed block)
+	if (b && b.length >= 8 && keyAlg(b[5])) out.key = channelKey(b[5], u16(b, 6));
+	return out;
 }
 
 export function encodeConv(p, prev = null) {
-	const v = grow(prev, 5);
+	const keyed = p.key != null && keyAlg(p.key >>> 16);
+	const v = grow(prev, 8);
 	v[0] = (v[0] & ~3) | (p.squelch === 1 ? 1 : 0);
 	put16(v, 1, nacOut(p.rxNac, NAC_DEFAULT));
 	put16(v, 3, nacOut(p.txNac, p.rxNac === NAC_ANY ? NAC_DEFAULT : p.rxNac));
+	v[5] = keyed ? p.key >>> 16 : ALGID_CLEAR;
+	put16(v, 6, keyed ? p.key & 0xFFFF : 0);
 	return v;
 }
 
@@ -68,12 +121,16 @@ const nacFieldDef = (key, label) => ({ key, label, type: "hex", min: 0, max: 0xF
 export const p25Kind = {
 	id: 2,
 	feature: "P25",
-	systemType: null,
+	// the P25 key system, where the channel's key is: none for a clear channel
+	systemType: P25_KEY_SYSTEM,
+	optionalSystem: true,
 	contacts: true,
 	ownFreqs: true,
 	defaultTx: true,
 	recordFields: ["contact", "rxList", "dmrId", "dmo"],
 	flags: {},
+	// in the params only when set: the key the channel uses
+	optionalParams: ["key"],
 	newParams: () => ({ squelch: 0, rxNac: NAC_DEFAULT, txNac: NAC_DEFAULT }),
 	decode: decodeConv,
 	encode: encodeConv,
@@ -82,11 +139,22 @@ export const p25Kind = {
 		// blank: the default NAC; the TX NAC's, the RX NAC
 		{ ...nacFieldDef("rxNac", "editor.p25.rx_nac"), blank: NAC_DEFAULT, help: "editor.p25.nac_any" },
 		{ ...nacFieldDef("txNac", "editor.p25.tx_nac"), blank: (p) => (p.rxNac === NAC_ANY ? NAC_DEFAULT : p.rxNac) },
+		// the keys are the TEKs of the system picked in the same form: the list follows it (dynamic). A key the system
+		// lacks stays listed, and validate warns
+		{ key: "key", label: "editor.p25.encryption", type: "select", dynamic: true, help: "editor.p25.encryption_help", options: (r) => {
+			const keys = channelKeys(r?.system), cur = r?.params?.key;
+			if (cur != null && !keys.includes(cur)) keys.push(cur);
+			return [[null, "editor.p25.clear"], ...keys.map((k) => [k, keyText(k)])];
+		} },
 	],
+	// a key picked: the channel transmits encrypted
+	encryptsTx: (c, p) => p?.key != null,
 	validate(c, p, problem) {
 		tgRange(c, problem);
 		if (p.rxNac === NAC_REPEAT_ANY) problem.err("rxNac", "p25_nac_repeat");
 		if (p.txNac === NAC_ANY || p.txNac === NAC_REPEAT_ANY) problem.err("txNac", "p25_nac_any_tx");
+		// the radio refuses to transmit without the key
+		if (p.key != null && !channelKeys(c.system).includes(p.key)) problem.warn("system", "p25_missing_key");
 	},
 	settings: {
 		key: "p25",
@@ -100,6 +168,59 @@ export const p25Kind = {
 		fields: [{ key: "unitId", label: "editor.p25.unit_id", type: "int", min: 0, max: UNIT_MAX, blank: 0, help: "editor.p25.unit_id_help" }],
 		validate(s, problem) {
 			if (s.unitId > UNIT_WARN) problem.warn("unitId", "p25_unit_long", { max: UNIT_WARN });
+		},
+	},
+};
+
+// --- The P25 key system (2) ---
+
+// No identity and no entries: the radio's P25 keys, typed here or loaded with KFDtool (p25-keyload.md). A key the
+// editor doesn't change keeps its bytes: every field of the record is read and written back
+export const p25KeySystem = {
+	id: P25_KEY_SYSTEM,
+	label: "editor.p25.key_system",
+	feature: "P25_KEYLOAD",
+	idLen: 0,
+	conventional: true,
+	defaultTx: true,
+	sharingHelp: "editor.p25.keys_sharing_help",
+	classes: [],
+	newFields: () => ({}),
+	decode: () => ({}),
+	encode: (_, prev) => grow(prev, 0),
+	fields: () => [],
+	identity: () => "",
+	ownedKeys: () => [],
+	validate() {},
+	// Record: system, ALGID, key ID (u16), flags (bit 4 KEK), keyset, SLN (u16), the key
+	traffic: {
+		max: 256,
+		labels: { title: "editor.p25.keys", add: "editor.p25.add_key", show: "editor.p25.show_keys" },
+		columns: [
+			{ key: "id", label: "editor.p25.key_id", type: "hex", min: 0, max: 0xFFFF, digits: 4, format: (v) => hex(v, 4) },
+			{ key: "alg", label: "editor.p25.algorithm", fixed: true, format: (k) => algName(k.alg ?? ALGID_AES256) },
+			{ key: "kek", label: "editor.p25.kek", type: "bool" },
+			{ key: "key", label: "editor.p25.key", type: "hexbytes", bytes: (k) => keyLen(k), secret: true, generate: (k) => randomKey(keyLen(k)) },
+		],
+		// two keys of one ID: allowed in other keysets, of other algorithms, or one a KEK
+		unique: (k) => `${k.keyset ?? EDITOR_KEYSET}:${k.alg ?? ALGID_AES256}:${k.kek ? 1 : 0}:${k.id}`,
+		complete: assignSlns,
+		decode(v) {
+			if (v.length <= KEY_REC_HDR || v[1] === ALGID_CLEAR) return null;
+			const kek = (v[4] & KEY_FLAG_KEK) !== 0;
+			return { id: u16(v, 2), alg: v[1], kek, kekRead: kek, flags: v[4], keyset: v[5], sln: u16(v, 6), key: hexBytes(v.subarray(KEY_REC_HDR)) };
+		},
+		encode(system, { id, alg = ALGID_AES256, kek = false, flags = 0, keyset = EDITOR_KEYSET, sln, key }) {
+			const bytes = unhex(key);
+			if (!bytes?.length || bytes.length !== keyLen({ alg, key }) || !Number.isInteger(id) || id < 0 || id > 0xFFFF ||
+				!Number.isInteger(sln) || sln < 0 || sln > 0xFFFF)
+				throw new Error("Invalid P25 key");
+			const v = new Uint8Array(KEY_REC_HDR + bytes.length);
+			v.set([system, alg, 0, 0, (flags & ~KEY_FLAG_KEK) | (kek ? KEY_FLAG_KEK : 0), keyset]);
+			put16(v, 2, id);
+			put16(v, 6, sln);
+			v.set(bytes, KEY_REC_HDR);
+			return v;
 		},
 	},
 };

@@ -7202,7 +7202,7 @@ static void test_factory_reset(void)
 	CHECK(settings_flush());
 	n_ev = 0;
 	CHECK(ui_svc_factory_reset());
-	sim_flash_cut_after(452);	// the settings records (page 1: 192 + 4 bytes, page 0: 252 + 4, rounded up as the sizes are) go in, the native erase fails
+	sim_flash_cut_after(460);	// the settings records (page 1: 200 + 4 bytes, page 0: 252 + 4, rounded up as the sizes are) go in, the native erase fails
 	storage_job_poll();
 	sim_flash_power_on();
 	CHECK(n_ev == 1 && strstr(tr_en(last_ev.why), "native") != NULL);
@@ -8629,6 +8629,121 @@ static void test_p25_dual(void)
 
 // A P25 conventional channel in the codeplug (kind 2, docs/spec/p25-codeplug.md 2): the radio runs it on its own
 // parameters, the debug link's unit ID overrides for a session, and it is parked where the board can't carry P25
+#if CONFIG_P25_DECRYPT
+// The key store as this test has it: the channel's key, or none (p25_keystore.c is tested in p25KeyloadTest). The far
+// radio's receive path asks it too, so it decrypts what we send
+static bool p25_key_held;
+#define P25_TEST_KID	0x0101u
+int p25_keystore_tek(uint8_t alg, uint16_t key_id, uint8_t *key, uint8_t cap)
+{
+	if (!p25_key_held || alg != P25_ALGID_AES256 || key_id != P25_TEST_KID || cap < 32)
+		return -1;
+	for (int i = 0; i < 32; i++)
+		key[i] = (uint8_t)(0x5A ^ (7 * i));
+	return 32;
+}
+
+// A stored channel with a key (docs/spec/p25-encryption.md 7): PTT refused without the key and before the MI
+// reservation is saved, never sent in the clear; then encrypted overs the far radio decrypts, each further along the
+// MI sequence
+static void test_p25_encrypted(void)
+{
+	static char buf[4096];
+	static const hal_flash_map_t enc_map = {
+		.settings_addr = 0x11000u, .settings_size = 0x8000u, .journal_addr = 0x19000u,
+		.openfw_eeprom = 0, .openfw_flash = 0x20000u, .openfw_end = 0x30000u,
+		.calibration_addr = 0x10000u, .calibration_size = 0x200u,
+		.native_addr = 0x30000u, .native_size = 0x4000u,
+	};
+	radio_p25_crypt_view_t cv;
+	radio_p25_stats_t st;
+	settings_t sv;
+
+	setup_codeplug_p25();
+	chans[3].kind = CODEPLUG_KIND_P25;
+	chans[3].system = 0xFF;
+	stored_p25[3] = (p25_conv_cfg_t){ .conv = { .rx_nac = 0x293, .tx_nac = 0x293, .squelch = P25_SQUELCH_NORMAL,
+						    .algid = P25_ALGID_AES256, .key_id = P25_TEST_KID },
+					  .unit_id = 1234567, .target = 201 };
+	p25_key_held = false;
+	start();
+	p25_defaults();
+	req(RREQ_ZONE_POS, 2);
+	CHECK(sm.view.channel_number == 3 && radio_p25_running());
+	radio_p25_crypt_view(&cv);
+	CHECK(cv.alg == P25_ALGID_AES256 && cv.kid == P25_TEST_KID && cv.left == 0 && !cv.keyed);
+	far_begin(0x293, 1001, false, 1);
+	run(100);
+
+	// No key: refused, nothing keyed
+	req(RREQ_PTT, 1);
+	CHECK(sm.view.state == RS_TX_DENIED && sm.view.tx_deny == TXDENY_AES_KEY && hw.tx_calls == 0 && !hw.keyed);
+	req(RREQ_PTT, 0);
+	run(100);
+	// The key, but the settings in RAM only: the MI reservation is never saved, so PTT waits for it
+	p25_key_held = true;
+	run(SETTINGS_SAVE_DELAY_MS + 100);
+	req(RREQ_PTT, 1);
+	CHECK(sm.view.state == RS_TX_DENIED && sm.view.tx_deny == TXDENY_AES_WAIT && hw.tx_calls == 0);
+	req(RREQ_PTT, 0);
+	run(100);
+
+	// On a flash: the reservation is saved, then the overs go out
+	sim_flash_create(0x40000u, &enc_map);
+	CHECK(storage_init());
+	settings_init();
+	run(50);
+	CHECK(settings_flush());
+	run(50);
+	settings_read(&sv);
+	CHECK(sv.p25_mi_res[0] != 0 || sv.p25_mi_res[1] != 0);
+	radio_p25_crypt_view(&cv);
+	CHECK(cv.left == P25_MI_SEQ_RESERVE);
+
+	req(RREQ_PTT, 1);
+	CHECK(sm.view.state == RS_TX && hw.tx_calls == 1);
+	run(1000);
+	radio_p25_crypt_view(&cv);
+	CHECK(cv.keyed);
+	CHECK(far_heard.starts == 1 && far_heard.call.algid == P25_ALGID_AES256 && far_heard.call.kid == P25_TEST_KID);
+	CHECK(far_heard.call.crypt == P25_CRYPT_ON && far_heard.voice >= 27);	// decrypted and played
+	CHECK(far_heard.call.have_lc && far_heard.call.lc.tgid == 201);	// the link control is clear
+	req(RREQ_PTT, 0);
+	run(600);
+	CHECK(sm.view.state == RS_IDLE && !hw.keyed && far_heard.ends == 1);
+	radio_p25_crypt_view(&cv);
+	uint32_t left1 = cv.left;
+	CHECK(!cv.keyed && left1 < P25_MI_SEQ_RESERVE && left1 >= P25_MI_SEQ_RESERVE - 10);
+	radio_p25_stats(&st);
+	CHECK(st.tx_enc == 1 && st.tx_enc_refused == 0);
+	p25_view_text(buf, sizeof buf);
+	CHECK(strstr(buf, "p25.tx_alg=132\np25.tx_kid=257\np25.tx_keyed=0\n") != NULL);
+	CHECK(strstr(buf, "p25.tx_enc=1\np25.tx_enc_refused=0\n") != NULL);
+
+	// The next over starts further along the sequence
+	req(RREQ_PTT, 1);
+	run(400);
+	req(RREQ_PTT, 0);
+	run(600);
+	radio_p25_crypt_view(&cv);
+	CHECK(sm.view.state == RS_IDLE && far_heard.starts == 2 && far_heard.call.crypt == P25_CRYPT_ON);
+	CHECK(cv.left < left1);
+
+	// The key goes (zeroized from a keyloader): refused again, never sent in the clear
+	p25_key_held = false;
+	int calls = hw.tx_calls;
+	req(RREQ_PTT, 1);
+	CHECK(sm.view.state == RS_TX_DENIED && sm.view.tx_deny == TXDENY_AES_KEY && hw.tx_calls == calls);
+	req(RREQ_PTT, 0);
+	run(100);
+	far_stop();
+	sim_flash.map = NULL;
+	storage_init();
+	settings_init();
+	sim_flash_free();
+}
+#endif
+
 static void test_p25_stored(void)
 {
 	static char buf[4096];
@@ -14384,6 +14499,11 @@ int main(void)
 #if CONFIG_P25_PHASE2
 	test_p25_phase2();
 	printf("# radioCoreTestP25T2: %d checks, %s\n", checks, failures ? "FAILED" : "PASSED");
+	return failures != 0;
+#endif
+#if CONFIG_P25_DECRYPT
+	test_p25_encrypted();
+	printf("# radioCoreTestP25Enc: %d checks, %s\n", checks, failures ? "FAILED" : "PASSED");
 	return failures != 0;
 #endif
 #if CONFIG_P25 && !CONFIG_IMBE

@@ -157,6 +157,13 @@ p25DecryptTest: p25DecryptTest.c $(P25DEC) $(wildcard $(CORE)/p25/*.h $(CORE)/co
 	$(CC) $(CFLAGS) -I$(ROOT)/hal -I. -Wshadow -DCONFIG_P25=1 -DCONFIG_P25_KEYLOAD=1 -DCONFIG_P25_DECRYPT=1 \
 		-DCONFIG_DMR_AES=1 -DCODEPLUG_MODE_RECORDS=1 -o $@ p25DecryptTest.c $(P25DEC)
 
+# P25 Phase 1 encrypted transmit (core/p25/p25_call.c): overs built encrypted, received with the key from the key
+# store, and the MI sequence our overs walk
+TESTS   += p25EncryptTxTest
+p25EncryptTxTest: p25EncryptTxTest.c $(P25DEC) $(wildcard $(CORE)/p25/*.h $(CORE)/codeplug/*.h) sim/sim_flash.h
+	$(CC) $(CFLAGS) -I$(ROOT)/hal -I. -Wshadow -DCONFIG_P25=1 -DCONFIG_P25_KEYLOAD=1 -DCONFIG_P25_DECRYPT=1 \
+		-DCONFIG_DMR_AES=1 -DCODEPLUG_MODE_RECORDS=1 -o $@ p25EncryptTxTest.c $(P25DEC)
+
 # NXDN frames, their FEC and calls through the framer (core/nxdn); the engine on two made-up providers
 NXDN    := $(CORE)/nxdn/nxdn_frame.c $(CORE)/nxdn/nxdn_rx.c $(CORE)/nxdn/nxdn_call.c
 TESTS   += nxdnTest nxdnEngineTest
@@ -422,6 +429,14 @@ radioCoreTestP25NoCodec: $(RCP25) $(wildcard $(CORE)/radio/*.h) $(wildcard $(COR
 	$(CC) $(CFLAGS) $(CORE_HAL) -I. -DDMR_RX_TRACE=0 -DCONFIG_DMR_IP_GATEWAY=0 -DCONFIG_SFR=1 -DCONFIG_APRS=0 \
 		-DCONFIG_P25=1 -DCONFIG_IMBE=0 -DCONFIG_AIR_RAW=1 -DHAL_VOCODER_LEND_BYTES=0x4000 -o $@ $(RCP25) -lm
 
+# The same with P25 encrypted transmit (CONFIG_P25_DECRYPT): a stored channel with a key; only that test runs
+TESTS   += radioCoreTestP25Enc
+radioCoreTestP25Enc: $(RCP25) $(CORE)/p25/p25_crypt.c $(wildcard $(CORE)/radio/*.h) $(wildcard $(CORE)/dmr/call/*.h) \
+                     $(CORE)/dmr/dmrDataService.h $(CORE)/ui/ui_svc.h $(wildcard $(CORE)/p25/*.h) $(wildcard $(CORE)/air/*.h)
+	$(CC) $(CFLAGS) $(CORE_HAL) -I. -DDMR_RX_TRACE=0 -DCONFIG_DMR_IP_GATEWAY=0 -DCONFIG_SFR=1 -DCONFIG_APRS=0 \
+		-DCONFIG_P25=1 -DCONFIG_P25_KEYLOAD=1 -DCONFIG_P25_DECRYPT=1 -DCONFIG_AIR_RAW=1 \
+		-DHAL_VOCODER_LEND_BYTES=0x4000 -o $@ $(RCP25) $(CORE)/p25/p25_crypt.c -lm
+
 # The same with P25 trunking (CONFIG_P25_TRUNK): a trunked site on the fake air, the follower in the radio core
 TESTS   += radioCoreTestP25T
 RCP25T  := $(RCP25) $(CORE)/p25/p25_tsbk.c $(CORE)/p25/p25_follow.c
@@ -673,7 +688,7 @@ boardBandTest: boardBandTest.c $(ROOT)/hal/board.h
 	$(CC) $(CFLAGS) -I$(ROOT)/hal -Wshadow -o $@ boardBandTest.c
 
 run: run-core
-run-core: radioCoreTest radioCoreTestModemVoice radioCoreTestNoAm radioCoreTestP25 radioCoreTestP25NoCodec radioCoreTestP25T radioCoreTestP25T2 radioCoreTestP25T2Lend radioCoreTestNxdn radioCoreTestNxdnModemVoice radioCoreTestP25Nxdn radioCoreTestAir radioCoreTestAirModemVoice radioCoreTestAprs radioCoreTestAprsDmr radioFeaturesTest radioFeaturesTestNoDual roamTest radioListenBandsTest inputTest switchFollowTest aprsRadioTest quadratureTest serialmicTest anytoneMicTest btAtTest miclevelTest resampleTest \
+run-core: radioCoreTest radioCoreTestModemVoice radioCoreTestNoAm radioCoreTestP25 radioCoreTestP25NoCodec radioCoreTestP25Enc radioCoreTestP25T radioCoreTestP25T2 radioCoreTestP25T2Lend radioCoreTestNxdn radioCoreTestNxdnModemVoice radioCoreTestP25Nxdn radioCoreTestAir radioCoreTestAirModemVoice radioCoreTestAprs radioCoreTestAprsDmr radioFeaturesTest radioFeaturesTestNoDual roamTest radioListenBandsTest inputTest switchFollowTest aprsRadioTest quadratureTest serialmicTest anytoneMicTest btAtTest miclevelTest resampleTest \
           adcPcmTest sampleTapTest lineTapTest rx2LinkTest rx2DmrTest dlMemTest keyassignTest volumePotTest powerSwitchTest powerKeyTest boardBandTest batteryTest afskTonegenTest radioCoreTestYsfAprs
 	./aprsRadioTest
 	./afskTonegenTest
@@ -682,6 +697,7 @@ run-core: radioCoreTest radioCoreTestModemVoice radioCoreTestNoAm radioCoreTestP
 	./radioCoreTestNoAm
 	./radioCoreTestP25
 	./radioCoreTestP25NoCodec
+	./radioCoreTestP25Enc
 	./radioCoreTestNxdn
 	./radioCoreTestNxdnModemVoice
 	./radioCoreTestP25Nxdn
@@ -1960,9 +1976,10 @@ p25KeyloadTest: p25KeyloadTest.c $(P25KL) $(wildcard $(CORE)/codeplug/*.h $(CORE
 		-o $@ p25KeyloadTest.c $(P25KL)
 
 run: run-p25keyload
-run-p25keyload: p25KeyloadTest p25DecryptTest
+run-p25keyload: p25KeyloadTest p25DecryptTest p25EncryptTxTest
 	./p25KeyloadTest
 	./p25DecryptTest
+	./p25EncryptTxTest
 .PHONY: run-p25keyload
 
 # P25 Phase 1 AES-256 voice encryption (core/p25/p25_crypt.c): the MI sequence, keystream and cipher text of the
@@ -1985,7 +2002,7 @@ TESTS   += p25CodeplugTest p25CodeplugConvTest
 P25CP   := $(CPTAG) $(CORE)/codeplug/codeplug_talk.c $(CORE)/codeplug/codeplug_tag.c $(CORE)/codeplug/codeplug_records.c $(CORE)/p25/p25_codeplug.c
 
 p25CodeplugTest: p25CodeplugTest.c $(P25CP) $(wildcard $(CORE)/codeplug/*.h $(CORE)/p25/*.h) ../vectors/channel-modes.txt
-	$(CC) $(CFLAGS) -I$(ROOT)/hal -I. -Wshadow -DCONFIG_AIR=1 -DCONFIG_P25=1 -DCONFIG_P25_TRUNK=1 -o $@ p25CodeplugTest.c $(P25CP)
+	$(CC) $(CFLAGS) -I$(ROOT)/hal -I. -Wshadow -DCONFIG_AIR=1 -DCONFIG_P25=1 -DCONFIG_P25_TRUNK=1 -DCONFIG_P25_KEYLOAD=1 -o $@ p25CodeplugTest.c $(P25CP)
 
 p25CodeplugConvTest: p25CodeplugTest.c $(P25CP) $(wildcard $(CORE)/codeplug/*.h $(CORE)/p25/*.h) ../vectors/channel-modes.txt
 	$(CC) $(CFLAGS) -I$(ROOT)/hal -I. -Wshadow -DCONFIG_AIR=1 -DCONFIG_P25=1 -DCONFIG_P25_TRUNK=0 -o $@ p25CodeplugTest.c $(P25CP)

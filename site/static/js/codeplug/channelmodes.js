@@ -323,7 +323,9 @@ export function modeEntries(m, entries, baseNames = () => new Map(), sizing = fa
 	for (const s of systems) {
 		const codec = typeRow(s.type)?.module.traffic;
 		if (!codec) continue;
-		for (const k of s.trafficKeys ?? []) {
+		// a module may fill fields the editor assigns (a P25 key's SLN) before the keys are written
+		const keys = codec.complete ? codec.complete(s.trafficKeys ?? []) : s.trafficKeys ?? [];
+		for (const k of keys) {
 			const value = codec.encode(s.number - 1, k);
 			if (k.slot != null) set(k.slot, value);
 			else pending.push(value);

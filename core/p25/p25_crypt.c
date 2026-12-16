@@ -147,4 +147,118 @@ void p25_crypt_lsd(const p25_crypt_t *c, uint8_t lsd_n, uint8_t lsd[2])
 		xor_at(c, lsd_n == 0u ? KS_LSD_1 : KS_LSD_2, lsd, 2u);
 	}
 }
+
+p25_mi_t p25_crypt_mi_advance(p25_mi_t mi, uint32_t n)
+{
+	while (n--) {
+		mi = p25_crypt_mi_next(mi);
+	}
+	return mi;
+}
+
+// ── Our overs' MIs ──
+void p25_mi_seq_init(p25_mi_seq_t *q)
+{
+	memset(q, 0, sizeof *q);
+}
+
+void p25_mi_seq_start(p25_mi_seq_t *q, p25_mi_t saved)
+{
+	p25_mi_seq_init(q);
+	q->next = saved;	// left stays 0: the positions from here on are reserved by the next save, not this one
+	q->end = saved;
+}
+
+p25_mi_t p25_mi_seq_seed(const uint8_t key[P25_CRYPT_KEY_MAX], const uint32_t uid[3], uint32_t own_id,
+			 uint32_t now_ms)
+{
+	aes256_ctx_t aes;
+	uint8_t b[AES_BLOCK] = { 0 }, c[AES_BLOCK] = { 0 };
+	p25_mi_t mi = 0;
+
+	// CBC-MAC over two fixed-length blocks: the chip's UID with a tag, then the own ID and the uptime. Another tag
+	// than the DMR seed's, so the two sequences of one radio and key start apart
+	for (unsigned k = 0; k < 3u; k++) {
+		uint32_t w = uid != NULL ? uid[k] : 0;
+		for (unsigned i = 0; i < 4u; i++) {
+			b[4u * k + i] = (uint8_t)(w >> (24u - 8u * i));
+		}
+	}
+	memcpy(&b[12], "P25M", 4);
+	aes256Init(&aes, key);
+	aes256Encrypt(&aes, b, b);
+	for (unsigned i = 0; i < 4u; i++) {
+		c[i] = (uint8_t)(own_id >> (24u - 8u * i));
+		c[4u + i] = (uint8_t)(now_ms >> (24u - 8u * i));
+	}
+	for (unsigned k = 0; k < AES_BLOCK; k++) {
+		b[k] ^= c[k];
+	}
+	aes256Encrypt(&aes, b, b);
+	dmrAesWipe(&aes, sizeof aes);
+	for (unsigned i = 0; i < 8u; i++) {
+		mi = mi << 8 | b[i];
+	}
+	dmrAesWipe(b, sizeof b);
+	return mi != 0 ? mi : 1;	// the LFSR's zero state never leaves zero
+}
+
+p25_mi_t p25_mi_seq_take(p25_mi_seq_t *q, uint32_t *max)
+{
+	*max = 0;
+	// An over never settled: how far it went is unknown, so the whole reservation counts as used
+	if (q->tx_mi != 0) {
+		p25_mi_seq_settle(q, q->left);
+	}
+	if (q->next == 0 || q->left == 0) {
+		return 0;
+	}
+	q->tx_mi = q->next;
+	*max = q->left;
+	return q->tx_mi;
+}
+
+void p25_mi_seq_settle(p25_mi_seq_t *q, uint32_t used)
+{
+	if (q->tx_mi == 0) {
+		return;
+	}
+	// An over that sent nothing but its header still put the first MI on air: one at least
+	if (used == 0) {
+		used = 1;
+	}
+	if (used > q->left) {
+		used = q->left;
+	}
+	q->next = p25_crypt_mi_advance(q->tx_mi, used);
+	q->left -= used;
+	q->pending_used += used;
+	q->tx_mi = 0;
+}
+
+p25_mi_t p25_mi_seq_reserve(p25_mi_seq_t *q)
+{
+	if (q->next == 0 || q->tx_mi != 0 || q->pending != 0 || q->left >= P25_MI_SEQ_LOW) {
+		return 0;
+	}
+	q->pending = p25_crypt_mi_advance(q->next, P25_MI_SEQ_RESERVE);
+	q->pending_used = 0;
+	return q->pending;
+}
+
+void p25_mi_seq_reserved(p25_mi_seq_t *q, p25_mi_t saved)
+{
+	if (q->pending == 0 || saved != q->pending) {
+		return;
+	}
+	// The reservation ends P25_MI_SEQ_RESERVE past where next was when it was made
+	q->left = q->pending_used < P25_MI_SEQ_RESERVE ? P25_MI_SEQ_RESERVE - q->pending_used : 0;
+	q->end = saved;
+	q->pending = 0;
+}
+
+void p25_mi_seq_drop_pending(p25_mi_seq_t *q)
+{
+	q->pending = 0;
+}
 #endif

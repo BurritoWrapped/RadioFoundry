@@ -98,6 +98,46 @@ skipped. AAAD's example has P clear: its LC passes unchanged.
 
 A keystream is 213 octets and the AES key schedule 240, per call.
 
+## 7. In the transmitter
+
+A stored conventional channel whose block names a key ([p25-codeplug.md](p25-codeplug.md) 2) transmits encrypted.
+Code: `p25_call_tx_encrypt` (`core/p25/p25_call.c`), `radio_p25_tx_prepare` (`core/radio/radio_p25.c`). Tests:
+`tests/host/p25EncryptTxTest.c`, `radioCoreTestP25Enc`.
+
+| Item | Rule |
+|---|---|
+| Key | the traffic key of the channel's ALGID and key ID, read from the key store at each PTT (a key loaded or zeroized since the channel was picked counts). Only ALGID 0x84 |
+| Header | the over's first MI, the ALGID and the key ID (5.1) |
+| LDU2 encryption sync | the MI of the next superframe: the current one stepped 64 times (section 2) |
+| Keystream | made at each LDU1 from the superframe's MI, as in the receiver |
+| Voice | each frame XORed before its FEC encode |
+| Low speed data | encrypted (we send 0) |
+| Link control | clear, P flag 0: other radios still show the talk group and the caller's unit ID |
+| After the over | the key and keystream are zeroed |
+
+**PTT refused.** With no key, an ALGID other than 0x84 or a key of the wrong length: `TXDENY_AES_KEY`. Without a
+saved MI reservation (section 7.1): `TXDENY_AES_WAIT`. A channel with a key never transmits in the clear: if the key or
+an MI can't be had at PTT, the over is not sent (`p25.tx_enc_refused`). Trunked channels transmit in the clear.
+
+### 7.1 Choosing the MI
+
+OFB gives the same keystream whenever an AES input comes back. Superframe s of an over has the input MI(s) followed
+by MI(s+1), so two overs under one key whose superframe MIs meet on the sequence (section 2) would share keystream. The
+radio has no random number source, so its overs walk one position on the sequence, as DMR AES does
+([dmr-voice.md](dmr-voice.md) 5.1.1):
+
+| Item | Rule |
+|---|---|
+| Next over | starts at the MI after the last superframe the previous over began. A seam MI is shared, never an AES input |
+| First position | CBC-MAC under the channel's key over the chip's UID, the own ID and the uptime, 8 octets; never 0 |
+| Reservation | positions are used only inside a reservation saved in the settings record (`settings_t.p25_mi_res`, [settings-store.md](settings-store.md) 3): the MI 16,384 superframes (49 minutes of talk) past the position it was made from. Asked for between overs when fewer than 8,192 are left (`radio_p25_crypt_poll`); usable once the settings store holds it |
+| After a restart | the saved end is the next position. PTT waits until a new reservation is saved |
+| An over at the end of the reservation | ends with a terminator, never goes on in the clear |
+| An over never settled | counts as having used the whole reservation |
+
+One sequence serves every key. A factory reset, or a restart before a reservation is saved, can still repeat an MI
+with the same key.
+
 ## 6. Test vectors
 
 From AAAD, all checked in `tests/host/p25CryptTest.c`:

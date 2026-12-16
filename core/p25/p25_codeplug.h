@@ -25,18 +25,25 @@
 #define P25_CP_UNIT_MAX		0xFFFFFEu
 
 // A conventional channel's parameter block (2)
-#define P25_CP_CONV_LEN		5u
+#define P25_CP_CONV_LEN		8u
+#ifndef P25_ALGID_CLEAR
+#define P25_ALGID_CLEAR		0x80
+#endif
+#define P25_CP_ALGID_KEEP	0x00u	// p25_conv_save only: keep the channel's stored key (a caller that knows none)
 enum { P25_SQUELCH_NORMAL, P25_SQUELCH_SELECTIVE };
 typedef struct {
 	uint16_t rx_nac;	// P25_NAC_ANY: every NAC
 	uint16_t tx_nac;
 	uint8_t squelch;	// P25_SQUELCH_*
+	uint8_t algid;		// the channel's traffic key: P25_ALGID_CLEAR (0x80) = none, transmit in the clear
+	uint16_t key_id;	// its key ID, in the P25 key system (2.4); 0 when clear
 } p25_conv_t;
 
 // Decode len bytes of a block (a short one, or none, takes the defaults); never fails: a value out of range is read as
-// its default
+// its default. ALGID 0x00, 0x80 or 0xFF, or a block too short for the key ID, is a clear channel (algid 0x80, key ID 0)
 void p25_conv_decode(const uint8_t *b, int len, p25_conv_t *out);
-// The block for c (P25_CP_CONV_LEN bytes): a NAC equal to its default is stored as "default"
+// The block for c (P25_CP_CONV_LEN bytes): a NAC equal to its default is stored as "default", a clear channel as ALGID
+// 0x80 and key ID 0
 void p25_conv_encode(const p25_conv_t *c, uint8_t out[P25_CP_CONV_LEN]);
 // The radio-wide unit ID from the kind's record (len bytes, -1 = none): the DMR ID when unset or out of range
 uint32_t p25_unit_id_decode(const uint8_t *b, int len, uint32_t dmr_id);
@@ -60,7 +67,8 @@ bool p25_conv_params(uint16_t number, const channel_t *ch, p25_conv_t *out);
 // then the tag with conv's block, transmit allowed unless ch->rx_only. A channel that is P25 already keeps its tag's
 // system, fallback, other flags and what its block holds after conv's (codeplug_tag_rewrite), and under a base-own
 // tag its record's own mode; else the tag is new.
-// Where a P25 channel is made from the radio's own settings (the VFO, a mode changed for now) or its block edited
+// Where a P25 channel is made from the radio's own settings (the VFO, a mode changed for now) or its block edited.
+// conv->algid P25_CP_ALGID_KEEP keeps the key the channel holds (clear on a channel that isn't P25 yet)
 bool p25_conv_save(uint16_t number, const channel_t *ch, const p25_conv_t *conv);
 
 #if CONFIG_P25_TRUNK

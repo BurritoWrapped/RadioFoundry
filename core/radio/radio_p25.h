@@ -100,6 +100,7 @@ typedef struct {
 	uint32_t rx_calls, tx_calls, tx_filler;
 	uint32_t units, voice, voice_bad, voice_bits, lc_fail, es_fail;	// the call layer's (p25_call_stats_t)
 	uint32_t enc_dropped, sf_decrypted, mi_resync;			// ... and its decryption's
+	uint32_t tx_enc, tx_enc_refused;	// overs sent encrypted; PTT on a channel with a key that couldn't be
 	uint32_t rx_chunks, tx_underruns, tx_syms;			// the session's
 	uint32_t tx_failed;						// ... transmissions the path ended early
 	uint32_t begins, begin_fails;	// engine starts, and the ones the provider refused (no provider, no fit)
@@ -198,6 +199,22 @@ uint8_t radio_p25_tx_state(void);	// air_tx_state_t
 void radio_p25_tx_clear(void);
 
 void radio_p25_stats(radio_p25_stats_t *out);
+#if CONFIG_P25_DECRYPT
+// Encrypted transmit on a conventional channel with a key (docs/spec/p25-encryption.md 7). start: at power-up, the MI
+// reservation the settings hold (settings_t.p25_mi_res). tx_deny: TXDENY_NONE, TXDENY_AES_KEY (the channel's key is
+// not loaded, or not one we can send) or TXDENY_AES_WAIT (no saved MI reservation yet). poll: between overs, seeds
+// the sequence and saves its reservations (the radio task)
+void radio_p25_crypt_start(const uint32_t saved[2]);
+uint8_t radio_p25_tx_deny(void);
+void radio_p25_crypt_poll(uint32_t own_id, uint32_t now_ms);
+typedef struct {
+	uint8_t alg;		// the channel in force's ALGID, P25_ALGID_CLEAR (0x80): transmits in the clear
+	uint16_t kid;
+	uint32_t left;		// superframes left in the saved MI reservation
+	bool keyed;		// an encrypted over is in progress
+} radio_p25_crypt_view_t;
+void radio_p25_crypt_view(radio_p25_crypt_view_t *out);
+#endif
 void radio_p25_reset_stats(void);
 
 // The transmit side above as radio_sm.c drives every air-framed mode

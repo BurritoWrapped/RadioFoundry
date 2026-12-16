@@ -175,7 +175,7 @@ static void test_load(void)
 			sys = n;
 		}
 	}
-	CHECK(sys >= 0 && strcmp(s.name, "P25 Keys") == 0 && (s.flags & CODEPLUG_SYS_TX) == 0);
+	CHECK(sys >= 0 && strcmp(s.name, "P25 Keys") == 0 && (s.flags & CODEPLUG_SYS_TX) != 0);
 	uint8_t rec[64];
 	CHECK(codeplug_traffic_key((uint8_t)sys, 0x84, 0x1234, rec, sizeof rec) == 3 + 32);
 	CHECK(rec[0] == 1 && rec[1] == 1 && rec[2] == 0 && rec[3] == 0xA0 && rec[34] == 0xA0);

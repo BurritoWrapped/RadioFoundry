@@ -84,6 +84,10 @@ void p25_engine_set(p25_engine_t *e, const p25_engine_cfg_t *cfg);
 // operator let go: the LDU on air is finished and a terminator sent. state: AIR_TX_DONE = switch the transmitter
 // off (hal_radio_t.tx_off), then clear
 bool p25_engine_tx_prepare(p25_engine_t *e);
+#if CONFIG_P25_DECRYPT
+// As p25_engine_tx_prepare, the over encrypted (p25_call_tx_encrypt; k NULL: clear). False also when k can't be used
+bool p25_engine_tx_prepare_crypt(p25_engine_t *e, const p25_tx_crypt_t *k);
+#endif
 bool p25_engine_tx_go(p25_engine_t *e);
 void p25_engine_tx_stop(p25_engine_t *e);
 void p25_engine_tx_abort(p25_engine_t *e);

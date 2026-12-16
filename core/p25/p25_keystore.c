@@ -118,7 +118,8 @@ static void apply(const p25_key_item_t *items, int n, uint8_t *status)
 		status[i] = P25_KMM_ST_OK;
 	}
 	if (system == CODEPLUG_SYSTEM_NONE) {
-		// The first key: the system that holds them, named so the user sees what it is. Listen only, no identity
+		// The first key: the system that holds them, named so the user sees what it is. No identity; transmit
+		// allowed, so a channel keyed from it can transmit (p25-codeplug.md 2.4)
 		if (free_n == CODEPLUG_SYSTEM_NONE) {
 			memset(status, P25_KMM_ST_NO_MEMORY, (size_t)n);
 			return;
@@ -126,6 +127,7 @@ static void apply(const p25_key_item_t *items, int n, uint8_t *status)
 		system = free_n;
 		memset(sys_rec, 0, sizeof sys_rec);
 		sys_rec[0] = P25_KEY_SYSTYPE;
+		sys_rec[1] = CODEPLUG_SYS_TX;
 		memset(&sys_rec[12], 0xFF, CODEPLUG_NAME_LEN);
 		memcpy(&sys_rec[12], SYSTEM_NAME, sizeof SYSTEM_NAME - 1u);
 		ops[nops++] = (codeplug_kv_op_t){ (uint16_t)(CODEPLUG_KEY_SYSTEM + system), sizeof sys_rec, sys_rec };

@@ -235,6 +235,8 @@ clock`; ? = not known yet). No driver reads the clock yet ([radio-features.md](s
 | `NET_RIGCTL` | ● | ○ | ● | ● | ● | ○ | ● | ● | ○ | ○ | ● |
 | `NET_APRSIS` | ● | ● | ● | ● | ○ | ● | ● | ● | ○ | ○ | ● |
 | `NET_USRP` | … | ● | … | … | ● | ● | ● | … | … | … | … |
+| `P25_KEYLOAD` | ● | ● | ● | ● | ○ | ● | ● | ● | ○ | ○ | ● |
+| `P25_DECRYPT` | ● | ● | ● | ● | ○ | ● | ● | ● | ○ | ○ | ● |
 | `MDNS` | ● | ● | ● | ● | ● | ● | ● | ● | ○ | ○ | ● |
 | `TFTP` | ● | ● | ● | ● | ● | ● | ● | ● | ○ | ○ | ● |
 | `TFTP_IDDB` | ● | ● | ● | ● | ● | ● | ● | ● | ○ | ○ | ● |
@@ -346,6 +348,8 @@ clock`; ? = not known yet). No driver reads the clock yet ([radio-features.md](s
 | P25 channels in the codeplug: the conventional codec | `P25` | 56 | — | The codec only: a P25 channel is shown as a mode not in this build ([p25-codeplug.md](spec/p25-codeplug.md)). A stored P25 channel runs on its own parameters ([p25.md](spec/p25.md) 7) |
 | P25 trunked systems in the codeplug: the codec | `P25_TRUNK` | 13,888 | — | Needs `P25`; on top of it. Off on the MD-380 with `P25`. A trunked channel hunts its system's control channel and follows voice grants for its talk group; where the system allows transmit it registers, affiliates, asks for a voice channel on PTT and transmits on the grant ([p25-trunking.md](spec/p25-trunking.md)). Run on the DM-1701 and the DM-32UV against a control channel the SDR bench plays, not on a live system. RAM: 1,232 B on the DM-1701 |
 | P25 Phase 2 (TDMA) voice channels: the follower takes a grant on a two-slot carrier, and the soft modem's receive engine decodes the slot's signaling and voice, which plays through the DMR vocoder | `P25_PHASE2` | 5,888 | — | Needs `P25_TRUNK` and `DMR`. Receive only. Run on the DM-1701, the DM-32UV, the MD-9600, the GD-88 and the DB25-D against a mixed Phase 1 and Phase 2 site the SDR bench plays, not on a live system: recorded speech on both phases in turn, every call followed and decoded, and on the GD-88 and the DB25-D the speaker's sound matched to the speech sent ([p25-phase2.md](spec/p25-phase2.md)). RAM: 72 B on the DM-1701 |
+| P25 key loading over the USB network link: manual rekeying messages from a key fill program on the host (traffic keys and KEKs, in the clear), kept in the codeplug's P25 key system | `P25_KEYLOAD` | 3,464 | — | Needs `P25` and `DMR_IP_GATEWAY` ([p25-keyload.md](spec/p25-keyload.md)). Keys encrypted under a KEK are refused. Checked in the host tests, not yet with a key fill program on a radio. RAM: 2,624 B on the DM-1701 |
+| P25 Phase 1 AES-256 voice: decrypts calls whose key is held, and a conventional channel with a key transmits encrypted | `P25_DECRYPT` | 2,656 | — | Needs `P25_KEYLOAD` and `DMR_AES` ([p25-encryption.md](spec/p25-encryption.md)). Voice and low speed data are encrypted, link control stays clear. PTT is refused without the channel's key. Checked in the host tests against the TIA keystream example, not yet on air. RAM: 1,008 B on the DM-1701 |
 | VFO (hand-tuned frequency) | `VFO` | 3,496 | 1,592 | Includes the FM and DMR VFO and Copy to VFO ([dmr-voice.md](spec/dmr-voice.md) 2.2), which is about 750 B on the C-SKY radios |
 | Channels list: every channel by number, a channel's settings (hub 5) | `CHANNEL_LIST` | 18,320 | 16,580 |  |
 | Channel editor: edit a channel, New channel from current settings, text entry | `CHANNEL_EDIT` | 14,532 | 13,368 | Needs `CHANNEL_LIST`. Without it a channel's settings are read only |
